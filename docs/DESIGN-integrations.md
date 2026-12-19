@@ -130,7 +130,11 @@ Notes:
 - **Owner checks:** `niceday claim` replaces and `niceday done` marks any claim,
   whoever made it. Adapters go through `niceday-hook`, which never replaces or marks
   done another owner's claim, and with `--worktree` only claims linked worktrees
-  (a claim covers everything under its path).
+  (a claim covers everything under its path). It always refuses `/`, `$HOME` and
+  above, and main checkouts. The check and the write are separate steps, so a
+  claim made between them can be replaced by the hook's claim or done record; an
+  atomic owner check inside `niceday claim` and `niceday done` would close that
+  gap.
 - **Datadog:** Studio says it works with Claude Code and Codex, so our plugin may work
   inside it. That is untested. Sending fleet metrics to Datadog is a separate and more
   certain way to reach its customers.

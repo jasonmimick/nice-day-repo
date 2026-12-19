@@ -7,6 +7,8 @@
 #   go build -o /tmp/niceday ./cmd/niceday
 #   NICEDAY=/tmp/niceday sh integrations/test/run.sh
 #
+# SH=bash (default sh) runs the hook scripts under another shell.
+#
 # Needs git, python3 (3.11+ for tomllib). Uses shellcheck, jq and lua5.4/luac5.4
 # when present and says which checks it skipped. Never touches real folders: the
 # config written into the temporary HOME has no temp_globs, so the tow tests
@@ -19,6 +21,7 @@ ints=$(dirname -- "$here")
 : "${NICEDAY:?set NICEDAY to a built niceday binary}"
 NICEDAY=$(cd "$(dirname -- "$NICEDAY")" && pwd -P)/$(basename -- "$NICEDAY")
 export NICEDAY
+SH=$(command -v "${SH:-sh}") || { echo "no shell ${SH:-sh}"; exit 1; }
 
 fails=0
 pass() { printf 'ok   %s\n' "$*"; }
@@ -84,12 +87,21 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT
 (
   cd "$T/code" && git init -q -b main repo && cd repo && git commit -q --allow-empty -m init &&
     git worktree add -q ../wt1 -b agent/one && git worktree add -q ../wt2 -b agent/two &&
-    git worktree add -q ../wt3 -b agent/three && mkdir -p ../wt1/sub
+    git worktree add -q ../wt3 -b agent/three && mkdir -p ../wt1/sub &&
+    git worktree add -q "../-odd name" -b agent/odd
 ) || { echo "fixture setup failed"; exit 1; }
 age() { find "$T/code" -exec touch -h -d '10 days ago' {} + 2>/dev/null; }
 age
 
 HOOK="$ints/hooks/niceday-hook"
+# Every niceday call the hooks make goes through this wrapper, which logs its
+# arguments, so the tests can check that crush is never run and --yes only after
+# a typed y.
+WRAP="$T/niceday-logged"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexec "%s" "$@"\n' "$T/calls" "$NICEDAY" >"$WRAP"
+chmod +x "$WRAP"
+: >"$T/calls"
+hook() { NICEDAY=$WRAP $SH "$HOOK" "$@"; }
 state() { # state PATH -> "<by> <state>" or empty
   "$NICEDAY" claims --json | python3 -I -c '
 import json, sys
@@ -105,40 +117,66 @@ expect_state() { # name path want
 
 # --- niceday-hook claim / done ------------------------------------------------
 
-sh "$HOOK" claim "$T/code/wt1" --by herdr
+hook claim "$T/code/wt1" --by herdr
 expect_state "claim records the claim" "$T/code/wt1" "herdr claimed"
 
-out=$(sh "$HOOK" claim "$T/code/repo" --worktree --by herdr 2>&1; sh "$HOOK" claim "$T/nope" --by herdr 2>&1; sh "$HOOK" claim 2>&1)
+out=$(hook claim "$T/code/repo" --worktree --by herdr 2>&1; hook claim "$T/nope" --by herdr 2>&1; hook claim 2>&1)
 [ -z "$out" ] && pass "claim prints nothing, even on bad input" || fail "claim printed: $out"
 
-sh "$HOOK" claim "$T/code/repo" --worktree --by tmux
-sh "$HOOK" claim "$HOME" --worktree --by tmux
+hook claim "$T/code/repo" --worktree --by tmux
+hook claim "$HOME" --worktree --by tmux
 expect_state "--worktree refuses a main checkout" "$T/code/repo" ""
 expect_state "--worktree refuses a folder outside git" "$HOME" ""
 
-sh "$HOOK" claim "$T/code/wt2/." --worktree --by rex
+hook claim "$HOME" --by tmux
+hook claim / --by tmux
+hook claim "$T/code/repo" --by tmux
+hook claim "$T" --by tmux
+expect_state "claim refuses \$HOME" "$HOME" ""
+expect_state "claim refuses /" "/" ""
+expect_state "claim refuses a main checkout" "$T/code/repo" ""
+expect_state "claim refuses a folder above \$HOME" "$T" ""
+
+out=$(
+  hook claim "$T/code/wt1" --by 2>&1; echo "rc=$?"
+  hook "done" "$T/code/wt1" --by x --ttl 2>&1; echo "rc=$?"
+  hook claim -- 2>&1; echo "rc=$?"
+  hook claim -- a b --by x 2>&1; echo "rc=$?"
+  hook claim -x --by x 2>&1; echo "rc=$?"
+)
+[ "$out" = "$(printf 'rc=0\nrc=0\nrc=0\nrc=0\nrc=0')" ] && pass "claim/done with a missing value or bad args exit 0 silently" ||
+  fail "bad args: $out"
+
+(cd "$T/code" && hook claim -- "-odd name" --by tool) 2>/dev/null
+expect_state "claim with -- before a path that is not last is refused" "$T/code/-odd name" ""
+(cd "$T/code" && hook claim --by tool -- "-odd name")
+expect_state "claim -- takes a path starting with - and with a space" "$T/code/-odd name" "tool claimed"
+(cd "$T/code" && hook "done" --by tool -- "-odd name")
+expect_state "done -- with an odd path, by the owner" "$T/code/-odd name" "tool done"
+
+hook claim "$T/code/wt2/." --worktree --by rex
 expect_state "--worktree claims the worktree root" "$T/code/wt2" "rex claimed"
-sh "$HOOK" claim "$T/code/wt1/sub" --worktree --by herdr
+hook claim "$T/code/wt1/sub" --worktree --by herdr
 expect_state "--worktree from a subfolder renews the root" "$T/code/wt1" "herdr claimed"
 
 "$NICEDAY" claim "$T/code/wt3" --by person --ttl 48h >/dev/null
-sh "$HOOK" claim "$T/code/wt3" --by herdr
+hook claim "$T/code/wt3" --by herdr
 expect_state "claim leaves another owner's claim alone" "$T/code/wt3" "person claimed"
-sh "$HOOK" "done" "$T/code/wt3" --by herdr
+hook "done" "$T/code/wt3" --by herdr
 expect_state "done leaves another owner's claim alone" "$T/code/wt3" "person claimed"
 
-sh "$HOOK" "done" "$T/code/wt2" --by herdr
+hook "done" "$T/code/wt2" --by herdr
 expect_state "done by a non-owner changes nothing" "$T/code/wt2" "rex claimed"
-sh "$HOOK" "done" "$T/code/wt2" --worktree --by rex
+hook "done" "$T/code/wt2" --worktree --by rex
 expect_state "done by the owner marks done" "$T/code/wt2" "rex done"
-sh "$HOOK" claim "$T/code/wt2" --by rex
+hook claim "$T/code/wt2" --by rex
 expect_state "claim after done claims again" "$T/code/wt2" "rex claimed"
 
 # --- herdr event hook -----------------------------------------------------------
 
 herdr_event() { # event json [PATH override]
   HERDR_PLUGIN_EVENT=$1 HERDR_PLUGIN_EVENT_JSON=$2 PATH=${3:-$PATH} \
-    sh "$ints/herdr/bin/herdr-event.sh"
+    NICEDAY=$WRAP $SH "$ints/herdr/bin/herdr-event.sh"
 }
 "$NICEDAY" "done" "$T/code/wt1" --by herdr >/dev/null
 "$NICEDAY" claim "$T/code/wt1" --by x --ttl 1s >/dev/null
@@ -154,6 +192,21 @@ herdr_event workspace.closed "{\"data\":{\"workspace\":{\"worktree\":{\"path\":\
 expect_state "herdr workspace.closed leaves another owner's claim" "$T/code/wt3" "person claimed"
 herdr_event worktree.opened '{"data": not json'
 pass "herdr event survives bad JSON"
+"$NICEDAY" claim "$T/code/wt2" --by herdr >/dev/null
+(cd "$T/code/wt2" && herdr_event workspace.closed '{"data":{"workspace":{"worktree":{"path":"."}}}}')
+expect_state "herdr event ignores a relative path" "$T/code/wt2" "herdr claimed"
+(cd "$T/code" && herdr_event worktree.created '{"data":{"worktree":{"path":"-odd name"}}}')
+expect_state "herdr event ignores a path starting with -" "$T/code/-odd name" "tool done"
+# shellcheck disable=SC2016 # the $(...) and `...` must reach the hook unexpanded
+herdr_event worktree.created '{"data":{"worktree":{"path":"$(touch pwned)"}}}'
+# shellcheck disable=SC2016
+(cd "$T" && herdr_event worktree.created '{"data":{"worktree":{"path":"/`touch pwned`"}}}')
+herdr_event worktree.created '{"data":{"worktree":{"path":"--by=evil"}}}'
+herdr_event worktree.created "{\"data\":{\"worktree\":{\"path\":\"$HOME\"}}}"
+[ ! -e "$T/pwned" ] && [ ! -e "$ints/herdr/bin/pwned" ] && [ ! -e pwned ] &&
+  pass "herdr event path is never run as a command" || fail "herdr event path was run"
+expect_state "herdr event never claims \$HOME" "$HOME" ""
+grep -q evil "$T/calls" && fail "herdr event path was read as an option" || pass "herdr event path is never an option"
 
 # Without jq: the python3 fallback.
 nojq="$T/nojq"
@@ -190,30 +243,37 @@ grep -qx "NICEDAY_FOLDER=-" "$T/fake-args" && pass "herdr open.sh without a pane
 rm -rf "$HOME/.niceday/claims"
 age
 export NICEDAY_HOOK_NO_PAUSE=1 NICEDAY_HOOK_TTY=/dev/stdin
-out=$(sh "$HOOK" scan "$T/code" </dev/null 2>&1)
+out=$(hook scan "$T/code" </dev/null 2>&1)
 case $out in *"$T/code/wt1"*"to tow"*) pass "scan shows the fixture" ;; *) fail "scan output: $out" ;; esac
 
-out=$(echo n | sh "$HOOK" tow "$T/code" 2>&1)
+out=$(echo n | hook tow "$T/code" 2>&1)
 if [ -d "$T/code/wt1" ] && case $out in *"Nothing moved."*) true ;; *) false ;; esac; then
   pass "tow answered n moves nothing"
 else
   fail "tow n: $out"
 fi
-out=$(sh "$HOOK" tow "$T/code" </dev/null 2>&1)
+out=$(hook tow "$T/code" </dev/null 2>&1)
 [ -d "$T/code/wt1" ] && pass "tow with no answer moves nothing" || fail "tow with no answer moved: $out"
+for a in "" "no" "yes please" "yy" "Yes" "n y"; do
+  printf '%s\n' "$a" | hook tow "$T/code" >/dev/null 2>&1
+done
+[ -d "$T/code/wt1" ] && pass "tow moves nothing unless the answer is y, Y, yes or YES" || fail "tow moved on a fuzzy answer"
+grep -q -- '--yes' "$T/calls" && fail "--yes passed before a typed y" || pass "no --yes before a typed y"
 
 "$NICEDAY" claim "$T/code/wt3" --by person >/dev/null
-out=$(echo y | sh "$HOOK" tow "$T/code" 2>&1)
+out=$(echo y | hook tow "$T/code" 2>&1)
 if [ ! -e "$T/code/wt1" ] && [ -d "$T/code/wt3" ] && "$NICEDAY" lot | grep -q wt1; then
   pass "tow answered y impounds idle worktrees and keeps the claimed one"
 else
   fail "tow y: $out"
 fi
+[ "$(grep -c -- '--yes' "$T/calls")" -eq 1 ] && pass "exactly one tow --yes, after the typed y" ||
+  fail "tow --yes calls: $(grep -- '--yes' "$T/calls" | tr '\n' ';')"
 id=$("$NICEDAY" lot | awk '/wt1/ {print $1; exit}')
 "$NICEDAY" release "$id" >/dev/null 2>&1 && [ -d "$T/code/wt1" ] &&
   pass "release puts a towed worktree back" || fail "release $id"
 
-(cd "$T" && NICEDAY_FOLDER=- sh "$HOOK" scan </dev/null >/dev/null 2>&1) && pass "scan with NICEDAY_FOLDER=- runs" ||
+(cd "$T" && NICEDAY_FOLDER=- hook scan </dev/null >/dev/null 2>&1) && pass "scan with NICEDAY_FOLDER=- runs" ||
   fail "scan with NICEDAY_FOLDER=-"
 
 # --- Rex Lua, with a stand-in for the rex API ---------------------------------------
@@ -298,6 +358,7 @@ expect("rex: tow window runs niceday-hook tow", opts.command[#opts.command], "to
 expect("rex: tow window gets the block's folder", opts.command[2], "NICEDAY_FOLDER=" .. T .. "/code/wt2")
 expect("rex: tow window starts in the block's folder", opts.cwd, T .. "/code/wt2")
 expect("rex: window flavor", w.layout.flavor, "com.superlogical.terminal.shell")
+expect("rex: window command runs without a shell", opts.shell, "none")
 m.actions.niceday_scan.run({}, {})
 opts = m.windows[#m.windows].layout.options
 expect("rex: scan without a block uses config roots", opts.command[2], "NICEDAY_FOLDER=-")
@@ -310,6 +371,8 @@ EOF
 else
   skip "rex Lua tests (lua not installed)"
 fi
+
+grep -q crush "$T/calls" && fail "a hook ran niceday crush" || pass "no hook ever ran niceday crush"
 
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

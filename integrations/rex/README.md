@@ -63,7 +63,8 @@ Verified in the docs: `rex.action{ name, title, run, description, category,
 keywords }` and `run(ctx, args)` with `ctx.block_id`; `rex.bind(key, action)`;
 `rex.exec(argv, { timeout })` returning a table with `ok` and `stdout`;
 `rex.session.new_window{ layout = rex.layout.block{ flavor, options = { command,
-cwd } } }` with flavor `com.superlogical.terminal.shell`; `rex.block(id,
+shell, cwd } } }` with flavor `com.superlogical.terminal.shell`, where
+`shell = "none"` starts `command` directly instead of through a shell; `rex.block(id,
 "com.superlogical.terminal")` and `b:call("pwd")`; `rex.on(event, fn(ctx, ev))`
 only in `rex do` scripts; `rex.log`; the events `terminal.program_status_changed`
 (`id`, `record`, `reason`) and `block_closed` (`block_id`, `reason`); the status
@@ -78,6 +79,9 @@ Unverified:
   `record.state`, the protocol's key name.
 - Which block a terminal event came from: the watcher reads `ev.block_id`, then
   `ctx.block_id`.
+- Whether the window closes when the command exits (the docs only say
+  `exit = { on_completion = false }` keeps it open). `niceday-hook` waits for
+  Enter before it exits, so the output stays readable either way.
 - Loading `niceday.lua` from `init.lua` with `dofile` or `require` (the docs do not
   say); pasting it in works.
 - Not yet run inside a real Rex. The Lua is tested against a stand-in for the rex

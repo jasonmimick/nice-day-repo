@@ -27,13 +27,17 @@ data.workspace.worktree.worktree_path data.workspace.cwd"
 
 # shellcheck disable=SC2086 # word splitting of the path list is intended
 raw=$(first_string "$js" $paths) || { say "$ev: no path in event"; exit 0; }
+# Event JSON is untrusted input: only an absolute path is used (a relative one
+# would resolve against the plugin folder), and "--" keeps it from being read
+# as an option.
+case $raw in /*) ;; *) say "$ev: not an absolute path: $raw"; exit 0 ;; esac
 
 case $ev in
   worktree.created | worktree.opened)
-    exec sh "$here/niceday-hook" claim "$raw" --worktree --by "$ND_BY" --ttl 24h
+    exec sh "$here/niceday-hook" claim --worktree --by "$ND_BY" --ttl 24h -- "$raw"
     ;;
   workspace.closed)
-    exec sh "$here/niceday-hook" "done" "$raw" --worktree --by "$ND_BY"
+    exec sh "$here/niceday-hook" "done" --worktree --by "$ND_BY" -- "$raw"
     ;;
   *)
     say "ignoring event: $ev"

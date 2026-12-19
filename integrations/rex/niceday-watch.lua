@@ -73,8 +73,8 @@ end
 
 local function hook(verb, path)
   local res, err = rex.exec({ "sh", HOOK, verb, path, "--worktree", "--by", BY }, { timeout = 10 })
-  if not res then
-    rex.log("warn", "niceday-hook " .. verb .. " failed: " .. tostring(err))
+  if not res or not res.ok then
+    rex.log("warn", "niceday-hook " .. verb .. " failed: " .. tostring(err or (res and res.code)))
   end
 end
 

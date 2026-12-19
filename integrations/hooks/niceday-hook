@@ -14,6 +14,7 @@
 #       and do nothing if it is not in one (a main checkout, $HOME). Use it when
 #       the path is just "where the terminal is": a claim covers everything
 #       under its path, so claiming a broad folder would keep too much.
+#   A path from untrusted input goes last, after "--": claim --by X -- "$path".
 #   niceday-hook scan [folder]
 #       Show what niceday would tow or send to review (read-only), then wait for
 #       Enter so a popup does not vanish. The folder defaults to $NICEDAY_FOLDER,
@@ -24,7 +25,8 @@
 #       (~/.niceday/lot); `niceday release <id>` puts one back.
 #
 # What it never does: delete anything, run `niceday crush`, pass --yes without a
-# typed "y", or touch a claim owned by someone else.
+# typed "y", touch a claim owned by someone else, or claim or mark done /, $HOME,
+# a folder above $HOME, or a main checkout.
 #
 # claim and done always exit 0 and print nothing (set NICEDAY_HOOK_VERBOSE=1 to
 # see why something was skipped), so a hook can never break the tool calling it.
@@ -63,16 +65,20 @@ find_niceday() {
 # character.
 resolve() {
   case $1 in *[[:cntrl:]]*) return 1 ;; esac
+  # The trailing "x" keeps $(...) from stripping newlines at the end of a
+  # resolved name (a symlink can point to one); such names are then refused.
   if [ -d "$1" ]; then
-    _r=$(cd -- "$1" 2>/dev/null && pwd -P) || return 1
+    _r=$(cd -- "$1" 2>/dev/null && pwd -P && echo x) || return 1
+    _r=${_r%?x}
   elif [ -e "$1" ]; then
     _d=$(dirname -- "$1") && _b=$(basename -- "$1") || return 1
-    _d=$(cd -- "$_d" 2>/dev/null && pwd -P) || return 1
+    _d=$(cd -- "$_d" 2>/dev/null && pwd -P && echo x) || return 1
+    _d=${_d%?x}
     case $_d in /) _r="/$_b" ;; *) _r="$_d/$_b" ;; esac
   else
     return 1
   fi
-  case $_r in /*) printf '%s\n' "$_r" ;; *) return 1 ;; esac
+  case $_r in *[[:cntrl:]]*) return 1 ;; /*) printf '%s\n' "$_r" ;; *) return 1 ;; esac
 }
 
 # worktree_root DIR prints the top folder of the linked worktree (git worktree
@@ -80,6 +86,9 @@ resolve() {
 # a folder outside git. rev-parse does not touch the index.
 worktree_root() {
   _dir=$1
+  # An inherited GIT_DIR or GIT_WORK_TREE (a hook run from inside git) would make
+  # rev-parse describe some other repo.
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM
   [ -f "$_dir" ] && _dir=$(dirname -- "$_dir")
   [ -d "$_dir" ] || return 1
   command -v git >/dev/null 2>&1 || return 1
@@ -93,12 +102,28 @@ worktree_root() {
   resolve "$_top"
 }
 
+# too_broad PATH succeeds for a path no hook should claim or mark done: /, $HOME
+# or a folder above it, or a main checkout (a folder whose .git is a folder). A
+# claim covers everything under its path, and done lowers the idle time of
+# everything under it to 1 hour.
+too_broad() {
+  [ "$1" = / ] && return 0
+  [ -d "$1/.git" ] && return 0
+  _h=$(resolve "${HOME:-/}") || return 0
+  case $_h/ in "$1"/*) return 0 ;; esac
+  return 1
+}
+
 # target prints the path to claim or mark done: OPT_PATH resolved, or with
 # --worktree the root of its linked worktree.
 target() {
   _t=$(resolve "$OPT_PATH") || { say "no such path: $OPT_PATH"; return 1; }
   if [ -n "$OPT_WT" ]; then
     _t=$(worktree_root "$_t") || { say "not in a linked worktree: $OPT_PATH"; return 1; }
+  fi
+  if too_broad "$_t"; then
+    say "refusing a path this broad (/, \$HOME or above, a main checkout): $_t"
+    return 1
   fi
   printf '%s\n' "$_t"
 }
@@ -124,17 +149,27 @@ claim_state() {
   '
 }
 
-# parse_opts sets OPT_PATH, OPT_BY and OPT_TTL from "<path> --by X --ttl D".
+# parse_opts sets OPT_PATH, OPT_BY, OPT_TTL and OPT_WT from
+# "<path> --by X --ttl D --worktree". After "--" the one remaining argument is
+# the path, even if it starts with "-". A missing option value is a usage error,
+# never a shell error: a failed `shift 2` would exit a POSIX shell with status 2.
 parse_opts() {
   OPT_PATH='' OPT_BY='' OPT_TTL=24h OPT_WT=''
   while [ $# -gt 0 ]; do
     case $1 in
-      --by) OPT_BY=${2:-}; shift 2 || return 1 ;;
+      --by | --ttl)
+        [ $# -ge 2 ] || return 1
+        case $1 in --by) OPT_BY=$2 ;; *) OPT_TTL=$2 ;; esac
+        shift 2
+        ;;
       --by=*) OPT_BY=${1#--by=}; shift ;;
-      --ttl) OPT_TTL=${2:-}; shift 2 || return 1 ;;
       --ttl=*) OPT_TTL=${1#--ttl=}; shift ;;
       --worktree) OPT_WT=1; shift ;;
-      --) shift; [ $# -gt 0 ] && { OPT_PATH=$1; shift; } ;;
+      --)
+        [ $# -eq 2 ] && [ -z "$OPT_PATH" ] || return 1
+        OPT_PATH=$2
+        shift 2
+        ;;
       -*) return 1 ;;
       *) [ -z "$OPT_PATH" ] || return 1; OPT_PATH=$1; shift ;;
     esac

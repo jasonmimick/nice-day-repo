@@ -9,7 +9,7 @@ Two key bindings that open `niceday` in a popup over the current pane.
 
 ## Install
 
-Needs tmux 3.2 or later (`display-popup`), and `niceday` and `niceday-hook` in
+Needs tmux 3.3 or later (`display-popup -T`, the popup title, came in 3.3), and `niceday` and `niceday-hook` in
 `~/.local/bin` (see [../README.md](../README.md#install-niceday-hook)). Add to
 `~/.tmux.conf`:
 
@@ -38,6 +38,7 @@ claims. If you start agents with a script, add `niceday-hook claim` and
 
 ## Checked
 
-`display-popup -E -w -h -d -T` checked against tmux 3.4's command list; the file
+`display-popup -E -w -h -d -T` checked against tmux 3.4's command list and tmux's
+CHANGES (`-T` is from 3.3); the file
 loads in tmux 3.4 and `list-keys` shows both bindings (not run with an attached
 client).

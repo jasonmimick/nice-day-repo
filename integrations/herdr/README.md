@@ -58,6 +58,9 @@ event hooks do nothing). Logs: `herdr plugin log list --plugin niceday`. Set
 - Replace or mark done a claim made by a person or another tool.
 - Claim anything but a linked git worktree (checked with git), so a main checkout
   or `$HOME` is never claimed.
+- Trust the event JSON: a path in it is used only if it is absolute, is passed
+  after `--` so it can never be read as an option, and is never run through a
+  shell.
 
 Herdr's own "Delete worktree checkout" runs `git worktree remove`, which deletes
 the folder with no undo. Closing the workspace instead marks it done, and niceday

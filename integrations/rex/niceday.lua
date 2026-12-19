@@ -61,6 +61,9 @@ local function open_hook(ctx, verb)
       flavor = SHELL,
       options = {
         command = { "env", "NICEDAY_FOLDER=" .. env_folder, "sh", HOOK, verb },
+        -- "none" starts the command directly, not through a shell, so a folder
+        -- name is never parsed as shell syntax.
+        shell = "none",
         cwd = dir,
       },
     },

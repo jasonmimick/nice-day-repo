@@ -36,8 +36,14 @@ niceday-hook tow   [folder]                           # dry run, y/N, then tow -
   `NICEDAY_HOOK_VERBOSE=1` to see why something was skipped.
 - `--worktree` resolves a path to the top of the linked git worktree it is in and
   does nothing for a main checkout or a folder outside git. Use it when the path
-  is "where the terminal is": a claim covers everything under its path, so
-  claiming `$HOME` would keep everything.
+  is "where the terminal is": a claim covers everything under its path.
+- With or without `--worktree`, `claim` and `done` refuse `/`, `$HOME`, any
+  folder above `$HOME`, and the top of a main checkout (a folder whose `.git` is a
+  folder): a claim there would keep everything under it, and `done` would let
+  everything under it be towed after 1 hour idle.
+- Pass a path that comes from untrusted input (event JSON, a terminal title) after
+  `--`, as the last argument: `niceday-hook claim --by mytool -- "$path"`. A path
+  with a control character (such as a newline) is refused.
 - `scan` and `tow` are for popups and panes. The folder defaults to
   `$NICEDAY_FOLDER`, then the current folder; `-` means the `roots` in
   `~/.niceday/config.json`. `tow` reads the answer from the terminal and moves
@@ -76,6 +82,17 @@ tools and no way to delete anything.
 ## What it never does
 
 - Delete anything, or run `niceday crush`.
-- Run `tow --yes` without a typed `y`.
+- Run `tow --yes` without a typed `y` (or `yes`); anything else, or no answer,
+  moves nothing.
 - Replace, shorten or mark done a claim by another owner.
+- Claim or mark done `/`, `$HOME`, a folder above it, or a main checkout.
 - Fail or print in `claim` or `done`, so it cannot break the tool that calls it.
+
+## Known limit
+
+`niceday` has no compare-and-set for claims, so the owner check and the write
+are two steps. A claim another tool makes in the instant between them can be
+replaced by this hook's claim (the path stays claimed, possibly for a shorter
+time) or by this hook's done record (the path can then be towed after 1 hour
+idle, still only if every safety check passes, and the tow is reversible).
+Nothing is moved or deleted by the hook itself.

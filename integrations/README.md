@@ -26,7 +26,10 @@ The Claude Code plugin is in [`plugins/niceday`](../plugins/niceday).
   type `y`, `tow --yes`. Towed items go to `~/.niceday/lot`; `niceday release <id>`
   puts one back. None of them runs `niceday crush`.
 - **Never takes over a claim.** A claim made by a person or another tool is never
-  replaced or marked done.
+  replaced or marked done, except in a narrow race (see
+  [hooks/README.md](hooks/README.md#known-limit)).
+- **Never claims too much.** `/`, `$HOME`, folders above it and main checkouts are
+  never claimed or marked done.
 - **Never blocks the host.** Claim and done hooks exit 0 and print nothing.
 - `done` is not "delete". It lets niceday tow the folder after 1 hour idle, and
   only if every safety check in [docs/SAFETY.md](../docs/SAFETY.md) still passes.
