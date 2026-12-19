@@ -1,0 +1,167 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"math/rand/v2"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const maxItems = 500
+
+type Action struct {
+	Time   time.Time `json:"time"`
+	Action string    `json:"action"` // tow or crush
+	ID     string    `json:"id"`
+	Kind   string    `json:"kind"`
+	Path   string    `json:"path"`
+	Repo   string    `json:"repo,omitempty"`
+	Bytes  int64     `json:"bytes"`
+}
+
+type Tally struct {
+	Count int   `json:"count"`
+	Bytes int64 `json:"bytes"`
+}
+
+type Report struct {
+	Node    string           `json:"node"`
+	Mode    string           `json:"mode"`
+	Time    time.Time        `json:"time"`
+	Totals  map[string]Tally `json:"totals"` // by verdict, plus "lot"
+	Items   []Item           `json:"items"`  // tow and review only, at most maxItems
+	Actions []Action         `json:"actions,omitempty"`
+}
+
+type node struct {
+	cfg      Config
+	name     string
+	server   string
+	token    string
+	allowTow bool
+	client   *http.Client
+	pending  []Action
+}
+
+func act(kind string, e Entry) Action {
+	return Action{time.Now().UTC(), kind, e.ID, e.Item.Kind, e.Item.Path, e.Item.Repo, e.Item.Bytes}
+}
+
+func (n *node) call(method, path string, body, out any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, strings.TrimRight(n.server, "/")+path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+n.token)
+	res, err := n.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return fmt.Errorf("%s %s: %s", method, path, res.Status)
+	}
+	if out != nil {
+		return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
+	}
+	return nil
+}
+
+// cycle runs one pass: fetch policy, scan, tow if permitted, report.
+func (n *node) cycle() error {
+	cfg := n.cfg
+	p := cfg.Policy
+	if err := n.call("GET", "/v1/policy", nil, &p); err != nil {
+		log.Printf("policy unavailable, observing only: %v", err)
+		p = cfg.Policy
+		p.Mode = "observe"
+	}
+	if !n.allowTow {
+		p.Mode = "observe"
+	}
+	cfg.Policy = p.clamp()
+
+	s, lot := newScanner(cfg), Lot{cfg.Lot}
+	items := s.Scan(cfg.Roots)
+	if cfg.Policy.Mode == "tow" {
+		unlock, err := lot.lock()
+		if err != nil {
+			return err
+		}
+		left := items[:0]
+		for _, it := range items {
+			if it.Verdict == "tow" {
+				e, err := lot.Tow(s, it)
+				if err == nil {
+					n.pending = append(n.pending, act("tow", e))
+					continue
+				}
+				log.Printf("%s: %v", it.Path, err)
+			}
+			left = append(left, it)
+		}
+		items = left
+		expired, _ := lot.Expired(cfg.Policy.LotDays)
+		for _, e := range expired {
+			if err := lot.Crush(e); err != nil {
+				log.Printf("crush %s: %v", e.ID, err)
+				continue
+			}
+			n.pending = append(n.pending, act("crush", e))
+		}
+		unlock()
+	}
+
+	r := Report{Node: n.name, Mode: cfg.Policy.Mode, Time: time.Now().UTC(), Totals: tally(items), Actions: n.pending}
+	es, _ := lot.Entries()
+	var inLot Tally
+	for _, e := range es {
+		inLot.Count++
+		inLot.Bytes += e.Item.Bytes
+	}
+	r.Totals["lot"] = inLot
+	for _, it := range items {
+		if it.Verdict != "keep" && len(r.Items) < maxItems {
+			r.Items = append(r.Items, it)
+		}
+	}
+	if err := n.call("POST", "/v1/report", r, nil); err != nil {
+		return err // actions stay pending and go out with the next report
+	}
+	n.pending = nil
+	return nil
+}
+
+func tally(items []Item) map[string]Tally {
+	t := map[string]Tally{}
+	for _, it := range items {
+		v := t[it.Verdict]
+		v.Count++
+		v.Bytes += it.Bytes
+		t[it.Verdict] = v
+	}
+	return t
+}
+
+func (n *node) run(every time.Duration) {
+	time.Sleep(rand.N(every/10 + 1))
+	for {
+		if err := n.cycle(); err != nil {
+			log.Print(err)
+		}
+		time.Sleep(every + rand.N(every/10+1))
+	}
+}

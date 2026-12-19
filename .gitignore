@@ -1,0 +1,4 @@
+/niceday
+niceday-data/
+.env*
+.DS_Store

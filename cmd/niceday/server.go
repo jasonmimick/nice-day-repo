@@ -1,0 +1,221 @@
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/json"
+	"html/template"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed dashboard.html
+var dashboardHTML string
+
+var dashboard = template.Must(template.New("d").Funcs(template.FuncMap{
+	"size": size, "ago": ago,
+}).Parse(dashboardHTML))
+
+var nodeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+const nodeTTL = 7 * 24 * time.Hour
+
+type server struct {
+	mu     sync.RWMutex
+	dir    string
+	token  string
+	policy Policy
+	nodes  map[string]Report
+	audit  *os.File
+}
+
+func newServer(dir, token string) (*server, error) {
+	s := &server{dir: dir, token: token, policy: defaultPolicy(), nodes: map[string]Report{}}
+	if err := os.MkdirAll(filepath.Join(dir, "nodes"), 0o700); err != nil {
+		return nil, err
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "policy.json")); err == nil {
+		if err := json.Unmarshal(b, &s.policy); err != nil {
+			return nil, err
+		}
+		s.policy = s.policy.clamp()
+	}
+	files, _ := filepath.Glob(filepath.Join(escapeGlob(dir), "nodes", "*.json"))
+	for _, f := range files {
+		var r Report
+		if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &r) == nil {
+			s.nodes[r.Node] = r
+		}
+	}
+	var err error
+	s.audit, err = os.OpenFile(filepath.Join(dir, "audit.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	return s, err
+}
+
+func writeAtomic(path string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path+".new", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".new", path)
+}
+
+// auth accepts a bearer token, or basic auth with the token as password for browsers.
+func (s *server) auth(h http.HandlerFunc) http.HandlerFunc {
+	want := sha256.Sum256([]byte(s.token))
+	return func(w http.ResponseWriter, r *http.Request) {
+		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok {
+			_, got, _ = r.BasicAuth()
+		}
+		sum := sha256.Sum256([]byte(got))
+		if subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Nice Day Repo"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (s *server) handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
+	m.HandleFunc("GET /v1/policy", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.RLock()
+		p := s.policy
+		s.mu.RUnlock()
+		writeJSON(w, p)
+	}))
+	m.HandleFunc("PUT /v1/policy", s.auth(s.putPolicy))
+	m.HandleFunc("POST /v1/report", s.auth(s.postReport))
+	m.HandleFunc("GET /v1/nodes", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.list()) }))
+	m.HandleFunc("GET /{$}", s.auth(s.index))
+	return m
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *server) putPolicy(w http.ResponseWriter, r *http.Request) {
+	// Requiring JSON stops a cross-site form from changing policy with saved basic auth.
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.policy // fields left out keep their current value
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&p); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	p = p.clamp()
+	if err := writeAtomic(filepath.Join(s.dir, "policy.json"), p); err != nil {
+		http.Error(w, "could not save", http.StatusInternalServerError)
+		return
+	}
+	s.policy = p
+	writeJSON(w, p)
+}
+
+func (s *server) postReport(w http.ResponseWriter, r *http.Request) {
+	var rep Report
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&rep); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !nodeName.MatchString(rep.Node) {
+		http.Error(w, "bad node name", http.StatusBadRequest)
+		return
+	}
+	rep.Time = time.Now().UTC()
+	var lines []byte
+	for _, a := range rep.Actions {
+		b, _ := json.Marshal(struct {
+			Node string `json:"node"`
+			Action
+		}{rep.Node, a})
+		lines = append(append(lines, b...), '\n')
+	}
+	rep.Actions = nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(lines) > 0 {
+		if _, err := s.audit.Write(lines); err != nil {
+			http.Error(w, "could not save", http.StatusInternalServerError)
+			return
+		}
+	}
+	if err := writeAtomic(filepath.Join(s.dir, "nodes", rep.Node+".json"), rep); err != nil {
+		http.Error(w, "could not save", http.StatusInternalServerError)
+		return
+	}
+	s.nodes[rep.Node] = rep
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// list returns current nodes, dropping any that have not reported for nodeTTL.
+func (s *server) list() []Report {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Report, 0, len(s.nodes))
+	for k, n := range s.nodes {
+		if time.Since(n.Time) > nodeTTL {
+			delete(s.nodes, k)
+			os.Remove(filepath.Join(s.dir, "nodes", k+".json"))
+			continue
+		}
+		out = append(out, n)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i].Totals["tow"].Bytes, out[j].Totals["tow"].Bytes
+		return a > b || a == b && out[i].Node < out[j].Node
+	})
+	return out
+}
+
+func (s *server) index(w http.ResponseWriter, r *http.Request) {
+	type row struct {
+		Node string
+		Item
+	}
+	nodes := s.list()
+	sum := map[string]Tally{}
+	var review []row
+	for _, n := range nodes {
+		for k, t := range n.Totals {
+			v := sum[k]
+			v.Count += t.Count
+			v.Bytes += t.Bytes
+			sum[k] = v
+		}
+		for _, it := range n.Items {
+			if it.Verdict == "review" {
+				review = append(review, row{n.Node, it})
+			}
+		}
+	}
+	sort.SliceStable(review, func(i, j int) bool { return review[i].Bytes > review[j].Bytes })
+	s.mu.RLock()
+	p := s.policy
+	s.mu.RUnlock()
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+	dashboard.Execute(w, map[string]any{"Nodes": nodes[:min(len(nodes), 100)], "Total": len(nodes),
+		"Sum": sum, "Review": review[:min(len(review), 100)], "ReviewTotal": len(review), "Policy": p})
+}
