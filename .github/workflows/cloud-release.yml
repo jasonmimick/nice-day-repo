@@ -1,0 +1,112 @@
+# Nice Day Cloud release: on a tag cloud-vX.Y.Z (never on branch pushes),
+#  1. build and push the multi-arch image ghcr.io/<owner>/niceday-cloud:X.Y.Z
+#  2. pin the CloudFormation template to that image and upload it to S3, so the
+#     README "Launch Stack" button (CloudFormation quick-create needs an S3
+#     templateURL) points at https://<bucket>.s3.amazonaws.com/niceday-cloud/X.Y.Z/cloudformation.yaml
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables):
+#   CLOUD_RELEASE_BUCKET    S3 bucket for templates; its policy allows public
+#                           s3:GetObject on niceday-cloud/* only (no listing)
+#   CLOUD_RELEASE_ROLE_ARN  IAM role trusted for this repo's tags via GitHub OIDC,
+#                           allowed s3:PutObject on that bucket's niceday-cloud/*
+#   CLOUD_RELEASE_REGION    region of the bucket (default us-east-1)
+name: cloud-release
+on:
+  push:
+    tags: ['cloud-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - id: v
+        run: |
+          v="${GITHUB_REF_NAME#cloud-v}"
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "bad tag $GITHUB_REF_NAME"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with: { go-version-file: cloud/go.mod, cache: false }
+      - name: Test
+        working-directory: cloud
+        run: go test -p 1 ./...
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image name
+        id: img
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/niceday-cloud" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: cloud
+          file: cloud/deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: true
+          sbom: true
+          build-args: VERSION=${{ steps.v.outputs.version }}
+          tags: |
+            ${{ steps.img.outputs.name }}:${{ steps.v.outputs.version }}
+            ${{ !contains(steps.v.outputs.version, '-') && format('{0}:latest', steps.img.outputs.name) || '' }}
+
+  template:
+    needs: image
+    runs-on: ubuntu-latest
+    if: ${{ vars.CLOUD_RELEASE_BUCKET != '' && vars.CLOUD_RELEASE_ROLE_ARN != '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.image.outputs.version }}
+      BUCKET: ${{ vars.CLOUD_RELEASE_BUCKET }}
+      REGION: ${{ vars.CLOUD_RELEASE_REGION || 'us-east-1' }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Pin template to this release
+        run: |
+          python3 - <<'PY'
+          import os, re
+          p = "cloud/deploy/aws/cloudformation.yaml"
+          s = open(p).read()
+          s, n = re.subn(r"(  ImageTag:\n    Type: String\n    Default: )latest", r"\g<1>" + os.environ["VERSION"], s)
+          assert n == 1, "ImageTag default not found"
+          open("cloudformation.yaml", "w").write(s)
+          PY
+      - name: cfn-lint
+        run: pip install --quiet cfn-lint && cfn-lint cloudformation.yaml
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.CLOUD_RELEASE_ROLE_ARN }}
+          aws-region: ${{ env.REGION }}
+      - name: Upload
+        run: |
+          aws s3 cp cloudformation.yaml "s3://$BUCKET/niceday-cloud/$VERSION/cloudformation.yaml" --content-type text/yaml
+          case "$VERSION" in *-*) ;; *) aws s3 cp cloudformation.yaml "s3://$BUCKET/niceday-cloud/latest/cloudformation.yaml" --content-type text/yaml ;; esac
+      - name: Launch Stack URL
+        run: |
+          url="https://$BUCKET.s3.amazonaws.com/niceday-cloud/$VERSION/cloudformation.yaml"
+          enc=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$url")
+          {
+            echo "### Nice Day Cloud $VERSION"
+            echo "Template: $url"
+            echo
+            echo "Launch Stack: https://console.aws.amazon.com/cloudformation/home#/stacks/quickcreate?templateURL=$enc&stackName=niceday-cloud"
+          } >> "$GITHUB_STEP_SUMMARY"
