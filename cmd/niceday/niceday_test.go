@@ -47,6 +47,8 @@ func write(t *testing.T, p, s string) {
 func setupRepo(t *testing.T) *fixture {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	f := &fixture{t: t, root: root, repo: filepath.Join(root, "src", "app")}
+	// Claims live under HOME; never touch the real ~/.niceday.
+	t.Setenv("HOME", filepath.Join(root, "home"))
 	os.MkdirAll(f.repo, 0o755)
 	sh(t, f.repo, "git", "init", "-q", "-b", "main")
 	write(t, filepath.Join(f.repo, ".gitignore"), "node_modules\n.env\n")
@@ -66,8 +68,11 @@ func (f *fixture) worktree(name string) string {
 }
 
 // age makes everything look 1,000 hours old.
-func (f *fixture) age() {
-	old := time.Now().Add(-1000 * time.Hour)
+func (f *fixture) age() { f.ageBy(1000 * time.Hour) }
+
+// ageBy makes everything look d old.
+func (f *fixture) ageBy(d time.Duration) {
+	old := time.Now().Add(-d)
 	filepath.Walk(f.root, func(p string, i os.FileInfo, err error) error {
 		if err == nil && i.Mode()&os.ModeSymlink == 0 {
 			os.Chtimes(p, old, old)

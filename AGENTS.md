@@ -6,8 +6,8 @@ period. One Go binary, standard library only. The same binary is the local CLI, 
 fleet node and the fleet server.
 
 Read [docs/DESIGN.md](docs/DESIGN.md) before changing a verdict rule.
-[docs/DESIGN-integrations.md](docs/DESIGN-integrations.md) is the draft plan for MCP and
-product integrations; none of it is built.
+[docs/DESIGN-integrations.md](docs/DESIGN-integrations.md) is the plan for MCP and
+product integrations; claims and the MCP server are built, the adapters are not.
 
 ## Layout (`cmd/niceday/`)
 
@@ -15,6 +15,8 @@ product integrations; none of it is built.
 - `git.go`: git calls
 - `scan.go`: classification (tow, review, keep)
 - `lot.go`: tow, release, crush
+- `claims.go`: claim, done (files in `~/.niceday/claims`)
+- `mcp.go`: MCP stdio server; no crush tool
 - `node.go`, `server.go`, `dashboard.html`: fleet
 - `niceday_test.go`: tests against real git repos
 

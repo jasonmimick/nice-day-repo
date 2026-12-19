@@ -26,6 +26,13 @@ const usage = `Nice Day Repo: cleans up after coding agents.
   niceday release <id>              put an item back
   niceday crush --yes               delete items past the holding period
 
+  niceday claim <path> --by <agent> [--ttl 24h]
+                                    record that a path is in use (kept while claimed)
+  niceday done <path>               record that its owner has finished
+  niceday claims                    list claims
+
+  niceday mcp [folder...]           run an MCP server on stdin and stdout
+
   niceday serve                     run the fleet server
   niceday node --server URL [folder...]
                                     scan on a schedule and report to the server
@@ -87,6 +94,27 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		return lotCommand(cmd, Lot{cfg.Lot}, cfg.Policy.LotDays, pos, *yes)
+	case "claim", "done", "claims":
+		by := f.String("by", "", "agent or session that uses the path")
+		ttl := defaultClaimTTL
+		if cmd == "claim" {
+			f.DurationVar(&ttl, "ttl", defaultClaimTTL, "how long the claim lasts; claim again to renew")
+		}
+		asJSON := f.Bool("json", false, "print JSON")
+		pos := parse(f, args)
+		return claimsCommand(cmd, pos, *by, ttl, *asJSON)
+	case "mcp":
+		cfg, err := setup(conf, parse(f, args))
+		if err != nil {
+			return err
+		}
+		m, err := newMCP(cfg)
+		if err != nil {
+			return err
+		}
+		log.SetOutput(os.Stderr)
+		log.Printf("niceday mcp: folders %s", strings.Join(m.folders, ", "))
+		return m.serve(os.Stdin, os.Stdout)
 	case "serve":
 		addr := f.String("addr", "127.0.0.1:8484", "listen address")
 		data := f.String("data", "niceday-data", "data folder")

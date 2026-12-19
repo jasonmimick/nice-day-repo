@@ -34,11 +34,14 @@ type Scanner struct {
 	cwds []string
 	// live is false when running processes could not be listed; then nothing is towed.
 	live bool
+	// claims are the unexpired claims, read when the scan starts and again at recheck.
+	claims []Claim
 }
 
 func newScanner(cfg Config) *Scanner {
 	s := &Scanner{cfg: cfg, now: time.Now()}
 	s.cwds, s.live = liveCwds()
+	s.claims = activeClaims(s.now)
 	return s
 }
 
@@ -222,9 +225,14 @@ func (s *Scanner) checkWorktree(repo string, w worktree) Item {
 		it.set("keep", "locked with git worktree lock")
 		return it
 	}
+	if c, ok := s.claimed(w.Path); ok {
+		it.set("keep", claimReason(c))
+		return it
+	}
+	idleHours := s.idleHours(w.Path, s.cfg.Policy.WorktreeIdleHours)
 	if it.Kind == "ghost" {
 		switch {
-		case !s.idle(&it, s.cfg.Policy.WorktreeIdleHours):
+		case !s.idle(&it, idleHours):
 		case !onSomeBranch(repo, w.Head):
 			it.set("review", "folder is gone and its commits are on no branch")
 		default:
@@ -245,7 +253,7 @@ func (s *Scanner) checkWorktree(repo string, w worktree) Item {
 	case s.inUse(w.Path):
 		it.set("keep", "a running process is using it")
 		return it
-	case !s.idle(&it, s.cfg.Policy.WorktreeIdleHours):
+	case !s.idle(&it, idleHours):
 		return it
 	}
 	for _, f := range []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"} {
@@ -356,7 +364,9 @@ func (s *Scanner) junk(repo string) []Item {
 			continue
 		}
 		it := Item{Kind: "junk", Path: p, Repo: repo, Bytes: i.Size(), Last: i.ModTime()}
-		if s.idle(&it, s.cfg.Policy.JunkIdleHours) {
+		if c, ok := s.claimed(p); ok {
+			it.set("keep", claimReason(c))
+		} else if s.idle(&it, s.idleHours(p, s.cfg.Policy.JunkIdleHours)) {
 			it.set("tow", "untracked scratch file")
 		}
 		items = append(items, it)
@@ -380,6 +390,10 @@ func (s *Scanner) checkTemp(p string) Item {
 		it.set("keep", "owned by another user")
 		return it
 	}
+	if c, ok := s.claimed(p); ok {
+		it.set("keep", claimReason(c))
+		return it
+	}
 	t := walk(p)
 	it.Bytes, it.Last = t.bytes, later(it.Last, t.newest)
 	switch {
@@ -389,7 +403,7 @@ func (s *Scanner) checkTemp(p string) Item {
 		it.set("keep", "has a "+keepFile+" file")
 	case s.inUse(p):
 		it.set("keep", "a running process is using it")
-	case !s.idle(&it, s.cfg.Policy.TempIdleHours):
+	case !s.idle(&it, s.idleHours(p, s.cfg.Policy.TempIdleHours)):
 	case t.git:
 		it.set("review", "contains a git checkout")
 	case t.socket:
@@ -402,6 +416,8 @@ func (s *Scanner) checkTemp(p string) Item {
 
 // recheck classifies one item again, immediately before it is moved.
 func (s *Scanner) recheck(it Item) Item {
+	// An agent may have claimed the item since the scan.
+	s.claims = activeClaims(s.now)
 	switch it.Kind {
 	case "temp":
 		return s.checkTemp(it.Path)
