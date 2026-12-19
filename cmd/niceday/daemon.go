@@ -214,6 +214,11 @@ func (d *daemon) cycle() (err error) {
 		}
 		d.last = sum
 		d.mu.Unlock()
+		if err == nil {
+			t, r := sum.Totals["tow"], sum.Totals["review"]
+			log.Printf("scan (%s): %d to tow (%s), %d to review, %d towed, %d crushed",
+				sum.Mode, t.Count, size(t.Bytes), r.Count, sum.Towed, sum.Crushed)
+		}
 	}()
 
 	cfg := d.cfg
@@ -703,6 +708,9 @@ func daemonCommand(args []string) error {
 		return err
 	}
 	if sub == "uninstall" {
+		if len(args) > 0 {
+			return fmt.Errorf("usage: niceday daemon uninstall (it takes no options)")
+		}
 		path, help, err := uninstallService(runtime.GOOS, home)
 		fmt.Println(help)
 		if err != nil {
@@ -711,7 +719,7 @@ func daemonCommand(args []string) error {
 		fmt.Println("removed", path)
 		return nil
 	}
-	f := flag.NewFlagSet("daemon", flag.ExitOnError)
+	f := newFlags("daemon")
 	conf := f.String("config", "", "config file (default ~/.niceday/config.json)")
 	agents := f.Bool("agents", false, "also look for worktrees in agent homes")
 	every := f.Duration("every", time.Hour, "time between scans")

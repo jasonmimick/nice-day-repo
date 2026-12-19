@@ -343,7 +343,11 @@ func (s *Scanner) checkWorktree(repo string, w worktree) Item {
 	}
 	switch {
 	case dirty > 0:
-		it.set("review", fmt.Sprintf("%d uncommitted changes", dirty))
+		if dirty == 1 {
+			it.set("review", "1 uncommitted change")
+		} else {
+			it.set("review", fmt.Sprintf("%d uncommitted changes", dirty))
+		}
 	case !onSomeBranch(repo, w.Head):
 		it.set("review", "commits are on no branch")
 	case len(precious) > 0:

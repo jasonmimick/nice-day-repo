@@ -86,8 +86,34 @@ func parse(f *flag.FlagSet, args []string) (pos []string) {
 	}
 }
 
-func run(cmd string, args []string) error {
+// synopsis is the first line of "niceday <command> -h".
+var synopsis = map[string]string{
+	"scan":    "scan [folder...] [--agents] [--all] [--json]",
+	"tow":     "tow [folder...] [--agents] --yes",
+	"lot":     "lot",
+	"release": "release <id>",
+	"crush":   "crush --yes",
+	"claim":   "claim <path> --by <agent> [--ttl 24h] [--if-free]",
+	"done":    "done <path> [--by <agent> --if-owner]",
+	"claims":  "claims [--json]",
+	"mcp":     "mcp [folder...]",
+	"serve":   "serve [--addr 127.0.0.1:8484] [--data niceday-data] [--tls-cert f --tls-key f]",
+	"node":    "node --server URL [--name n] [--allow-tow] [folder...]",
+	"daemon":  "daemon [install] [folder...] [flags]  |  daemon uninstall",
+}
+
+// newFlags returns a flag set whose -h output starts with the command's synopsis.
+func newFlags(cmd string) *flag.FlagSet {
 	f := flag.NewFlagSet(cmd, flag.ExitOnError)
+	f.Usage = func() {
+		fmt.Fprintf(f.Output(), "usage: niceday %s\n\n", synopsis[cmd])
+		f.PrintDefaults()
+	}
+	return f
+}
+
+func run(cmd string, args []string) error {
+	f := newFlags(cmd)
 	conf := f.String("config", "", "config file (default ~/.niceday/config.json)")
 	switch cmd {
 	case "scan", "tow":
