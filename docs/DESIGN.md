@@ -71,8 +71,9 @@ Each node fetches policy, scans, optionally tows, and posts a summary.
 - `niceday token add <node> [--dir data]` creates a node token and prints it once.
   `token list` shows which nodes have one; `token revoke <node>` removes it. Running
   `add` again for a node replaces its token. The file is `tokens.json` in the server's
-  data folder and holds only SHA-256 hashes. The server rereads it when it changes, so
-  revocation needs no restart.
+  data folder and holds only SHA-256 hashes. The server checks its content on each
+  node request and reloads it when it changes, so revocation needs no restart. If the
+  file cannot be read or parsed, every node token is rejected until it is fixed.
 - A node token can only read policy and post a report. The server takes the node name
   from the token; a report that names another node is rejected. A stolen node token
   can therefore misreport one node, but cannot change policy, read other nodes'
@@ -85,6 +86,8 @@ Each node fetches policy, scans, optionally tows, and posts a summary.
   trusts only the CAs in the given file, for a private CA. Serving plain HTTP on a
   non-loopback address prints a warning but is allowed, because a proxy may
   terminate TLS. A node pointed at a non-loopback `http://` URL also warns.
+- A report may only carry `tow` and `crush` actions; anything else is rejected with
+  400, so report input cannot pose as a policy or token line in the audit log.
 - Report bodies are limited to 4 MiB (larger ones get 413) and at most 500 items are
   kept. The HTTP server has header, read, write and idle timeouts.
 

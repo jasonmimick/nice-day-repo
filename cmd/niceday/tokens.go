@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -124,33 +125,43 @@ func auditLocal(dir string, v any) {
 }
 
 // tokenStore is the server's view of tokens.json. It reloads when the file changes,
-// so tokens added or revoked with the CLI take effect without a restart.
+// so tokens added or revoked with the CLI take effect without a restart. Changes are
+// detected by content, not modification time: a rotation can keep the file's size,
+// and some filesystems only store whole-second times, so a stat check could keep a
+// replaced token alive.
 type tokenStore struct {
-	mu    sync.Mutex
-	dir   string
-	stamp string
-	byID  map[string]tokenRecord
+	mu   sync.Mutex
+	dir  string
+	sum  [32]byte
+	byID map[string]tokenRecord
 }
 
 func (ts *tokenStore) reload() {
-	st, err := os.Stat(tokensPath(ts.dir))
-	stamp := ""
-	if err == nil {
-		stamp = fmt.Sprint(st.ModTime().UnixNano(), st.Size())
+	b, err := os.ReadFile(tokensPath(ts.dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		b, err = nil, nil
 	}
-	if ts.byID != nil && stamp == ts.stamp {
+	sum := sha256.Sum256(b)
+	if err == nil && ts.byID != nil && sum == ts.sum {
 		return
 	}
-	tf, err := readTokens(ts.dir)
+	var tf tokenFile
 	m := map[string]tokenRecord{}
+	if err == nil && len(b) > 0 {
+		err = json.Unmarshal(b, &tf)
+	}
 	if err == nil {
 		for _, t := range tf.Tokens {
 			m[t.ID] = t
 		}
+	} else {
+		// Every node token is rejected until the file is readable again. Failing
+		// closed is the safe direction. Leaving byID nil retries on the next request.
+		log.Printf("tokens.json: %v; rejecting all node tokens", err)
+		ts.byID, ts.sum = nil, [32]byte{}
+		return
 	}
-	// On a read error the map is empty: every node token is rejected until the
-	// file is readable again. Failing closed is the safe direction.
-	ts.byID, ts.stamp = m, stamp
+	ts.byID, ts.sum = m, sum
 }
 
 // node returns the node name for a node token, or "" if the token is not valid.

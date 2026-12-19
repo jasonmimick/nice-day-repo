@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -217,6 +218,12 @@ func (s *server) postReport(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	var lines []byte
 	for _, a := range rep.Actions {
+		// Nodes only tow and crush. Any other kind would let report input pose as a
+		// server-written audit line such as a policy or token change.
+		if a.Action != "tow" && a.Action != "crush" {
+			http.Error(w, "bad action "+strconv.Quote(a.Action), http.StatusBadRequest)
+			return
+		}
 		b, _ := json.Marshal(struct {
 			Node string `json:"node"`
 			By   string `json:"by"`

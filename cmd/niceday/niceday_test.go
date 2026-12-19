@@ -528,3 +528,65 @@ func TestTLSRoundTrip(t *testing.T) {
 		t.Fatal("a client without the CA trusted the server")
 	}
 }
+
+func TestAuthMustFail(t *testing.T) {
+	s, ts, dir := fleet(t)
+	tok, _, _ := addToken(dir, "a")
+	for name, token := range map[string]string{
+		"empty": "", "bare prefix": tokenPrefix, "malformed id": tokenPrefix + "zz_secret",
+		"admin hash as token": fmt.Sprintf("%x", s.adminHash), "id only": tok[:len(tokenPrefix)+tokenIDLen+1],
+	} {
+		if got := do(t, ts, "GET", "/v1/policy", token, ""); got != 401 {
+			t.Errorf("%s token: got %d", name, got)
+		}
+	}
+	// The body cannot claim the "node" auth level for a shared-token report.
+	do(t, ts, "POST", "/v1/report", testToken, `{"node":"x","auth":"node"}`)
+	s.mu.RLock()
+	if s.nodes["x"].Auth != "shared" {
+		t.Errorf("auth taken from the body: %q", s.nodes["x"].Auth)
+	}
+	s.mu.RUnlock()
+	// A corrupt tokens.json rejects every node token but leaves the admin token working.
+	os.WriteFile(filepath.Join(dir, "tokens.json"), []byte("{not json"), 0o600)
+	if got := do(t, ts, "GET", "/v1/policy", tok, ""); got != 401 {
+		t.Errorf("node token with corrupt tokens.json: got %d", got)
+	}
+	if got := do(t, ts, "GET", "/v1/policy", testToken, ""); got != 200 {
+		t.Errorf("admin token with corrupt tokens.json: got %d", got)
+	}
+}
+
+// A rotation can leave tokens.json the same size, and coarse filesystems can leave
+// its modification time unchanged. The old token must still stop working.
+func TestRotationWithUnchangedMtime(t *testing.T) {
+	dir := t.TempDir()
+	ts := &tokenStore{dir: dir}
+	for i := 0; i < 50; i++ {
+		old, _, _ := addToken(dir, "n")
+		if ts.node(old) != "n" {
+			t.Fatal("fresh token rejected")
+		}
+		st, _ := os.Stat(tokensPath(dir))
+		addToken(dir, "n")
+		os.Chtimes(tokensPath(dir), st.ModTime(), st.ModTime())
+		if ts.node(old) != "" {
+			t.Fatalf("round %d: replaced token still accepted", i)
+		}
+	}
+}
+
+func TestReportCannotForgeAuditKinds(t *testing.T) {
+	_, ts, dir := fleet(t)
+	tok, _, _ := addToken(dir, "a")
+	for _, kind := range []string{"policy", "token-revoke", ""} {
+		body := `{"actions":[{"action":"` + kind + `","id":"x"}]}`
+		if got := do(t, ts, "POST", "/v1/report", tok, body); got != 400 {
+			t.Errorf("action %q: got %d", kind, got)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "audit.jsonl"))
+	if strings.Contains(string(b), `"by":"a"`) {
+		t.Errorf("forged lines reached the audit log:\n%s", b)
+	}
+}
