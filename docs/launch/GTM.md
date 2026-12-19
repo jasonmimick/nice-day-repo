@@ -160,9 +160,14 @@ GitHub issue on our repo, labeled `integration`.
 | DEV | Cross-post both blog posts | blog posts |
 | TLDR, Console, Changelog | Submit the repo and the launch post | 50-word description |
 | Claude Code plugin directory | The plugin | plugin README |
-| MCP registries | `niceday mcp` | registry entry |
-| awesome-claude-code and other awesome lists | One-line entry under tooling | one-line pitch |
+| MCP registries | `niceday mcp` | `server.json`, [MARKETPLACES.md](MARKETPLACES.md) |
+| awesome-claude-code and other awesome lists | One-line entry under tooling | [list-submissions.md](list-submissions.md) |
 | Herdr marketplace | `herdr-plugin` topic on the repo, once a plugin exists | - |
+
+Every listing, registry and directory, with what each needs, the files prepared
+and their status, is in [MARKETPLACES.md](MARKETPLACES.md). Ready-to-paste
+awesome-list entries and PR text are in [list-submissions.md](list-submissions.md).
+Paid promotion (after the organic launch) is in [PAID.md](PAID.md).
 
 r/programming and Lobsters dislike product posts. Post the design story there,
 not the pitch. Link the repo once.
@@ -262,8 +267,27 @@ These need Jason's accounts or decisions. Nothing in this branch does them.
       social preview image.
 - [ ] **JASON:** Post Show HN, Reddit, X, LinkedIn, Lobsters, DEV.
 - [ ] **JASON:** Submit to TLDR, Console, Changelog.
-- [ ] **JASON:** Submit the Claude Code plugin and MCP registry entries.
+- [ ] **JASON:** Submit the Claude Code plugin and MCP registry entries
+      (details in the items below).
 - [ ] **JASON:** Open the awesome-list PRs.
 - [ ] **JASON:** Send the harness integration asks.
 - [ ] **JASON:** Add the `herdr-plugin` topic once the Herdr plugin has run in a
       real Herdr.
+- [ ] **JASON:** Submit the plugin to Anthropic's plugin directory (see
+      [MARKETPLACES.md](MARKETPLACES.md), row 2).
+- [ ] **JASON:** Decide on the MCP Registry: add a `niceday.mcpb` build to the
+      release, fill `fileSha256` in `server.json`, then `mcp-publisher login
+      github` and `mcp-publisher publish`. Or skip it for now.
+- [ ] **JASON:** Create `jasonmimick/homebrew-tap`, run
+      `sh packaging/homebrew/update.sh 0.2.0`, copy `niceday.rb` there as
+      `Formula/niceday.rb`, and run `brew install jasonmimick/tap/niceday` on a
+      Mac.
+- [ ] **JASON:** Sign in and submit to Glama, Smithery, PulseMCP, mcp.so and
+      cursor.directory with the text in [list-submissions.md](list-submissions.md).
+- [ ] **JASON:** Open the awesome-list PRs or issues from
+      [list-submissions.md](list-submissions.md), one per day, after checking
+      each list's CONTRIBUTING.
+- [ ] **JASON:** After week 2, decide whether to run the $500 paid test in
+      [PAID.md](PAID.md). Nothing is booked.
+- [ ] **JASON:** Cloud marketplaces (AWS, Azure, Google Cloud): no action until
+      there is a hosted product; prerequisites are in MARKETPLACES.md.

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.jasonmimick/nice-day-repo",
+  "title": "Nice Day Repo",
+  "description": "Find what coding agents leave behind and tow it to a reversible lot. No delete tool.",
+  "version": "0.2.0",
+  "websiteUrl": "https://jasonmimick.github.io/nice-day-repo/",
+  "repository": {
+    "url": "https://github.com/jasonmimick/nice-day-repo",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/jasonmimick/nice-day-repo/releases/download/v0.2.0/niceday.mcpb",
+      "version": "0.2.0",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Subcommand that starts the stdio MCP server."
+        },
+        {
+          "type": "positional",
+          "valueHint": "folder",
+          "description": "Absolute path of a folder the server may scan and tow in. Defaults to roots in ~/.niceday/config.json, else the current folder.",
+          "isRequired": false,
+          "isRepeated": true
+        }
+      ]
+    }
+  ]
+}
