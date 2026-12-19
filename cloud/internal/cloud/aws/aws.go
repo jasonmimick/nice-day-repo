@@ -45,7 +45,7 @@ func New(ctx context.Context) (cloud.Provider, error) {
 func NewWithConfig(cfg sdkaws.Config, c Config) cloud.Provider {
 	stsClient := sts.NewFromConfig(cfg)
 	return cloud.Provider{
-		Name:    "aws",
+		Name: "aws",
 		Objects: NewObjectStore(s3.NewFromConfig(cfg), stsClient, func(creds sdkaws.CredentialsProvider) S3API {
 			return s3.NewFromConfig(cfg, func(o *s3.Options) { o.Credentials = creds })
 		}),
