@@ -85,6 +85,10 @@ func (a *API) patchOrg(w http.ResponseWriter, r *http.Request, p identity.Princi
 		a.fail(w, r, invalid("path_mode must be full, hashed or none"))
 		return
 	}
+	if in.PathMode != nil && *in.PathMode != fleet.PathFull && !a.c.PathKey {
+		a.fail(w, r, invalid("path_mode hashed or none needs a path key on this server (NICEDAY_PATH_KEY_SECRET)"))
+		return
+	}
 	if in.AuditRetentionDays != nil && (*in.AuditRetentionDays < 90 || *in.AuditRetentionDays > 2557) {
 		a.fail(w, r, invalid("audit_retention_days must be 90-2557"))
 		return

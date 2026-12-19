@@ -127,7 +127,7 @@ func ingestRoutes(mux *http.ServeMux, d deps) {
 func apiRoutes(mux *http.ServeMux, d deps, c config) {
 	d.ident.Routes(mux)
 	a := api.New(api.Config{DB: d.db, Audit: d.auditPG, Metrics: &metrics.PG{DB: d.db}, Billing: d.bill, KMS: d.prov.KMS,
-		KeyLimit: ratelimit.APIKeys(), IngestURL: c.IngestURL, Tester: d.exporter})
+		KeyLimit: ratelimit.APIKeys(), IngestURL: c.IngestURL, Tester: d.exporter, PathKey: d.pathKey != nil})
 	a.Routes(mux, d.ident.Middleware())
 	if c.WebDir != "" {
 		mux.Handle("GET /", spa(c.WebDir))

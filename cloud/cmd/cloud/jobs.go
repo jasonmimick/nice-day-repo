@@ -78,9 +78,15 @@ func runRetention(ctx context.Context, c config, log *slog.Logger) error {
 		var n int64
 		err := db.System(ctx, "audit retention", func(ctx context.Context, tx store.Tx) error {
 			var err error
+			// Past retention (the policy and trigger enforce this too), and
+			// already exported to every enabled sink and, if configured, to
+			// our archive.
 			n, err = tx.Exec(ctx, `DELETE FROM audit_events WHERE ctid IN (
-				SELECT ctid FROM audit_events
-				WHERE time < now() - make_interval(days => audit_retention_days(org_id)) LIMIT 5000)`)
+				SELECT e.ctid FROM audit_events e
+				WHERE e.time < now() - make_interval(days => audit_retention_days(e.org_id))
+				  AND NOT EXISTS (SELECT 1 FROM audit_sinks s WHERE s.org_id = e.org_id AND s.enabled AND s.exported_seq < e.seq)
+				  AND (NOT $1 OR EXISTS (SELECT 1 FROM audit_heads h WHERE h.org_id = e.org_id AND h.archived_seq >= e.seq))
+				LIMIT 5000)`, c.AuditBucket != "")
 			return err
 		})
 		if err != nil {

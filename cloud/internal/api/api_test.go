@@ -98,7 +98,7 @@ func newWorld(t *testing.T) *world {
 	}}
 	ap := &audit.PG{DB: w.db}
 	a := api.New(api.Config{DB: w.db, Audit: ap, Metrics: &metrics.PG{DB: w.db}, Billing: w.bill, KMS: fakeKMS{},
-		IngestURL: "https://ingest.example.test", WebhookCheck: func(context.Context, string) error { return nil }})
+		IngestURL: "https://ingest.example.test", PathKey: true, WebhookCheck: func(context.Context, string) error { return nil }})
 	mux := http.NewServeMux()
 	a.Routes(mux, pgtest.Middleware(w.auth))
 	w.srv = httptest.NewServer(api.RequestID(mux))
@@ -401,6 +401,13 @@ func TestNodeLifecycle(t *testing.T) {
 	if code, _ := w.do(t, "GET", "/api/v1/orgs/{org}/fleets/ci/nodes/build-07", w.admin, ""); code != 404 {
 		t.Fatal("deleted node visible")
 	}
+	// The name can be enrolled again; the old tokens stay dead.
+	if code, body := w.do(t, "POST", "/api/v1/orgs/{org}/fleets/ci/nodes", w.admin, `{"name":"build-07"}`); code != 201 {
+		t.Fatalf("re-enroll: %d %s", code, body)
+	}
+	if code, _ := call(t, w.ingest.URL, "GET", "/v1/policy", rot2.Token, ""); code != 401 {
+		t.Fatal("old token works for the re-enrolled node")
+	}
 	// Every change is in the audit log, with a verifying chain.
 	var al struct{ Items []audit.WireEvent }
 	code, body = w.do(t, "GET", "/api/v1/orgs/{org}/audit?limit=200", w.audit, "")
@@ -545,6 +552,9 @@ func TestFleetsCRUD(t *testing.T) {
 	}
 	if code, _ := w.do(t, "GET", "/api/v1/orgs/{org}/fleets/factory-a", w.admin, ""); code != 404 {
 		t.Fatal("deleted fleet visible")
+	}
+	if code, _ := w.do(t, "POST", "/api/v1/orgs/{org}/fleets", w.admin, `{"slug":"factory-a","name":"again"}`); code != 201 {
+		t.Fatal("re-create a deleted fleet's slug")
 	}
 }
 

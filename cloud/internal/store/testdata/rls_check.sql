@@ -183,4 +183,23 @@ END $$;
 COMMIT;
 RESET ROLE;
 
+-- 11 (builder A). Retention reads only export progress, never sink config;
+-- the app cannot see other orgs' sinks through the retention policy.
+SET ROLE nd_check_ret;
+DO $$ BEGIN
+  PERFORM count(exported_seq) FROM audit_sinks;
+  PERFORM count(archived_seq) FROM audit_heads;
+END $$;
+DO $$ BEGIN
+  PERFORM config FROM audit_sinks;
+  RAISE 'FAIL: retention reads sink config';
+EXCEPTION WHEN insufficient_privilege THEN NULL;
+END $$;
+RESET ROLE;
+SET ROLE nd_check_app;
+DO $$ BEGIN
+  IF (SELECT count(*) FROM audit_heads) <> 0 THEN RAISE 'FAIL: app sees audit heads without a tenant'; END IF;
+END $$;
+RESET ROLE;
+
 SELECT 'rls_check: all checks passed' AS result;

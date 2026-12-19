@@ -43,6 +43,9 @@ type Config struct {
 	// WebhookCheck validates a SIEM webhook URL at creation; nil means
 	// audit.CheckWebhookURL (https, no private or metadata addresses).
 	WebhookCheck func(ctx context.Context, rawURL string) error
+	// PathKey says whether ingest has a path key (NICEDAY_PATH_KEY_SECRET);
+	// without one, path_mode hashed or none is refused (422).
+	PathKey bool
 	// Tester delivers a test event for POST .../audit-sinks/{sink}/test.
 	Tester SinkTester
 	Log    *slog.Logger

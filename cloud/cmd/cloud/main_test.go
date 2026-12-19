@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/jasonmimick/nice-day-repo/cloud/internal/billing"
+	"github.com/jasonmimick/nice-day-repo/cloud/internal/store"
 	"github.com/jasonmimick/nice-day-repo/cloud/internal/store/pgtest"
+	"github.com/jasonmimick/nice-day-repo/cloud/internal/tenant"
 )
 
 var env *pgtest.Env
@@ -160,4 +162,45 @@ func TestWorkerMeter(t *testing.T) {
 	if err := w.meter(context.Background()); err == nil {
 		t.Fatal("api login listed every org")
 	}
+}
+
+func TestRetentionWaitsForExport(t *testing.T) {
+	pgtest.Need(t, env)
+	db := env.Open(t)
+	org := pgtest.Org(t, db, "ret-org", "")
+	env.Exec(t, `INSERT INTO audit_events (org_id, seq, actor_type, actor_id, actor_label, action, prev_hash, hash, time)
+		VALUES ($1, 1, 'system', 's', 's', 'old', sha256('a'), sha256('b'), now() - interval '400 days'),
+		       ($1, 2, 'system', 's', 's', 'old', sha256('b'), sha256('c'), now() - interval '399 days'),
+		       ($1, 3, 'system', 's', 's', 'new', sha256('c'), sha256('d'), now())`, string(org))
+	env.Exec(t, `INSERT INTO audit_sinks (org_id, kind, config, exported_seq) VALUES ($1, 'webhook', '{}', 1)`, string(org))
+	t.Setenv("NICEDAY_SECRET_RET", env.Retention.Reveal())
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	get := func(k string) string { return map[string]string{"NICEDAY_DB_SECRET": "ret"}[k] }
+	if err := run(context.Background(), []string{"retention"}, get, log); err != nil {
+		t.Fatal(err)
+	}
+	left := countSeqs(t, org)
+	if len(left) != 2 || left[0] != 2 || left[1] != 3 {
+		t.Fatalf("left %v: want seq 1 deleted (exported), 2 kept (not exported), 3 kept (fresh)", left)
+	}
+}
+
+func countSeqs(t *testing.T, org tenant.OrgID) []int {
+	t.Helper()
+	db := env.Open(t)
+	var out []int
+	db.InTenant(tenant.WithOrg(context.Background(), org), func(ctx context.Context, tx store.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT seq FROM audit_events WHERE org_id = $1 ORDER BY seq`, string(org))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s int
+			rows.Scan(&s)
+			out = append(out, s)
+		}
+		return nil
+	})
+	return out
 }
