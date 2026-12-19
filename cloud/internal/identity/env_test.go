@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ type captureMailer struct {
 	mu   sync.Mutex
 	last map[string]Message
 	n    int
+	wait func() // waits for the service's background mail
 }
 
 func (m *captureMailer) Send(_ context.Context, msg Message) error {
@@ -44,6 +46,9 @@ var linkRe = regexp.MustCompile(`/auth/magic/([A-Za-z0-9_-]{43})`)
 
 // link returns the path of the last link mailed to email and forgets it.
 func (m *captureMailer) link(email string) string {
+	if m.wait != nil {
+		m.wait()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	msg, ok := m.last[email]
@@ -65,6 +70,8 @@ type env struct {
 	mail *captureMailer
 	dns  fakeResolver
 	kms  *fakeKMS
+
+	samlBind map[string]string // SAML binding cookie per connection (samlStart)
 }
 
 func newEnv(t *testing.T, mod ...func(*Config)) *env {
@@ -81,6 +88,7 @@ func newEnv(t *testing.T, mod ...func(*Config)) *env {
 		t.Fatal(err)
 	}
 	e.svc = svc
+	e.mail.wait = svc.Wait
 	mux := http.NewServeMux()
 	svc.Routes(mux)
 	// Stand-ins for builder A's routes, mounted the way cmd/cloud will.
@@ -217,8 +225,43 @@ func (e *env) follow(email string) user {
 	if l == "" {
 		e.t.Fatalf("no link mailed to %s", email)
 	}
-	r := e.expect(e.do("GET", l, nil, creds{}), 302)
+	r := e.expect(e.useLink(l), 302)
 	return e.sessionFor(r.cookie(), email)
+}
+
+// useLink opens a mailed link like a browser: GET the confirm page, then POST
+// its form with the confirm cookie.
+// session, if set, is a session cookie the browser already holds.
+func (e *env) useLink(l string, session ...string) resp {
+	e.t.Helper()
+	g := e.do("GET", l, nil, creds{})
+	if g.code != 200 {
+		return g
+	}
+	ck, val := e.confirmOf(g)
+	for _, sc := range session {
+		ck += "; nd_session=" + sc
+	}
+	return e.do("POST", l, url.Values{"confirm": {val}}.Encode(), creds{}, "Cookie", ck)
+}
+
+var confirmRe = regexp.MustCompile(`name="confirm" value="([A-Za-z0-9_-]{43})"`)
+
+// confirmOf returns the confirm cookie ("name=value") and the form value of a
+// confirm page.
+func (e *env) confirmOf(g resp) (string, string) {
+	e.t.Helper()
+	var ck string
+	for _, c := range (&http.Response{Header: g.hdr}).Cookies() {
+		if strings.HasSuffix(c.Name, "nd_magic") {
+			ck = c.Name + "=" + c.Value
+		}
+	}
+	m := confirmRe.FindStringSubmatch(string(g.body))
+	if ck == "" || m == nil {
+		e.t.Fatalf("not a confirm page: %s", g.body)
+	}
+	return ck, m[1]
 }
 
 var seq int

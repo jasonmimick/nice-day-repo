@@ -7,6 +7,8 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"html/template"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -187,9 +189,12 @@ type loginTarget struct {
 }
 
 // handleLogin decides the next step. The answer is check_email unless the
-// email must go to an SSO connection; whether a user, membership or org
-// exists is never revealed. A link is mailed only to an active member, and
-// to an owner of an SSO-enforced org as an audited break-glass link.
+// email must go to an SSO connection, and that decision never depends on
+// whether a user or membership exists: with an org named, an SSO-enforced org
+// redirects everyone (its owners are also mailed a break-glass link), and an
+// org with SSO on a verified domain redirects everyone with that domain.
+// Links are created and mailed in the background, so the response time does
+// not tell a member from a stranger either.
 func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Email string `json:"email"`
@@ -207,7 +212,6 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	checkEmail := func() { writeJSON(w, http.StatusOK, map[string]string{"next": "check_email"}) }
 
-	var orgs []tenant.OrgID
 	if in.Org != "" {
 		var id *string
 		if err := s.db.System(ctx, "org_id_for_slug", func(ctx context.Context, tx store.Tx) error {
@@ -220,50 +224,57 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 			checkEmail()
 			return
 		}
-		orgs = []tenant.OrgID{tenant.OrgID(*id)}
-	} else {
-		// An org that verified this email's domain and has SSO takes the login.
-		var org, conn, kind string
-		err := s.db.System(ctx, "sso_for_domain", func(ctx context.Context, tx store.Tx) error {
-			return tx.QueryRow(ctx, `SELECT org_id::text, connection_id::text, kind FROM sso_for_domain($1) ORDER BY kind LIMIT 1`,
-				emailDomain(email)).Scan(&org, &conn, &kind)
-		})
-		if err != nil && !isNoRows(err) {
-			s.fail(w, r, err)
-			return
-		}
-		if err == nil {
-			s.ssoRedirect(w, conn, kind, email)
-			return
-		}
-		var err2 error
-		orgs, err2 = s.orgsForEmail(ctx, email)
-		if err2 != nil {
-			s.fail(w, r, err2)
-			return
-		}
-	}
-	for _, org := range orgs {
+		org := tenant.OrgID(*id)
 		t, err := s.loginTarget(ctx, org, email)
 		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
-		if t.redirectTo != "" {
-			if in.Org != "" {
-				s.ssoRedirect(w, t.connID, t.connKind, email)
-				return
-			}
-			continue // no org named: SSO-only orgs are reached through their domain or by name
-		}
 		if t.linkVia != "" {
-			if err := s.sendLoginLink(ctx, email, org, t.linkVia == session.ViaBreakGlass); err != nil {
-				s.fail(w, r, err)
-				return
-			}
-			break
+			bg := t.linkVia == session.ViaBreakGlass
+			s.background(ctx, "login_link", func(ctx context.Context) error { return s.sendLoginLink(ctx, email, org, bg) })
 		}
+		if t.redirectTo != "" {
+			s.ssoRedirect(w, t.connID, t.connKind, email)
+			return
+		}
+		checkEmail()
+		return
 	}
+	// No org named: an org that verified this email's domain and has SSO
+	// takes the login (decided by the domain alone).
+	var org, conn, kind string
+	err := s.db.System(ctx, "sso_for_domain", func(ctx context.Context, tx store.Tx) error {
+		return tx.QueryRow(ctx, `SELECT org_id::text, connection_id::text, kind FROM sso_for_domain($1) ORDER BY kind LIMIT 1`,
+			emailDomain(email)).Scan(&org, &conn, &kind)
+	})
+	if err != nil && !isNoRows(err) {
+		s.fail(w, r, err)
+		return
+	}
+	if err == nil {
+		s.ssoRedirect(w, conn, kind, email)
+		return
+	}
+	// Otherwise a link for the first org (by slug) where this user may use
+	// one. SSO-only orgs are reached through their domain or by name; their
+	// owners still get a break-glass link here.
+	s.background(ctx, "login_link", func(ctx context.Context) error {
+		orgs, err := s.orgsForEmail(ctx, email)
+		if err != nil {
+			return err
+		}
+		for _, org := range orgs {
+			t, err := s.loginTarget(ctx, org, email)
+			if err != nil {
+				return err
+			}
+			if t.linkVia != "" {
+				return s.sendLoginLink(ctx, email, org, t.linkVia == session.ViaBreakGlass)
+			}
+		}
+		return nil
+	})
 	checkEmail()
 }
 
@@ -324,12 +335,20 @@ func (s *Service) loginTarget(ctx context.Context, org tenant.OrgID, email strin
 	if err != nil {
 		return t, err
 	}
+	// redirectTo must not depend on membership (enumeration); linkVia may,
+	// because links are sent in the background and the answer is the same.
+	owner := t.member && t.active && t.role == string(rbac.Owner)
 	switch {
-	case t.enforced && t.member && t.active && t.role == string(rbac.Owner):
-		t.linkVia = session.ViaBreakGlass
-	case t.connID != "" && (t.domainOK || (t.enforced && t.member && t.active)):
+	case t.enforced:
+		if t.connID != "" {
+			t.redirectTo = t.connID
+		}
+		if owner {
+			t.linkVia = session.ViaBreakGlass
+		}
+	case t.connID != "" && t.domainOK:
 		t.redirectTo = t.connID
-	case !t.enforced && t.member && t.active:
+	case t.member && t.active:
 		t.linkVia = session.ViaMagicLink
 	}
 	return t, nil
@@ -384,24 +403,128 @@ func (s *Service) handleSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
-		if err := s.cfg.Mailer.Send(r.Context(), Message{To: email, Subject: "Create your Nice Day Cloud org",
+		msg := Message{To: email, Subject: "Create your Nice Day Cloud org",
 			Body: redact.Secret("Finish creating " + in.OrgSlug + " (valid 15 minutes, single use):\n\n" +
-				s.cfg.PublicURL + "/auth/magic/" + link.Reveal() + "\n")}); err != nil {
-			s.fail(w, r, err)
-			return
-		}
+				s.cfg.PublicURL + "/auth/magic/" + link.Reveal() + "\n")}
+		s.background(r.Context(), "signup_link", func(ctx context.Context) error { return s.cfg.Mailer.Send(ctx, msg) })
 	}
 	w.WriteHeader(http.StatusAccepted)
 }
 
 // ---------------------------------------------------------------- /auth/magic/{token}
 
+// A link is consumed only by a POST from our own confirm page, never by the
+// GET that opening it sends: mail scanners and link previewers fetch links
+// and would otherwise burn them (or sign their own crawler in). The GET sets a
+// random confirm value in a SameSite=Strict cookie and puts the same value in
+// the page's form; the POST must carry both (double submit), so a cross-site
+// page cannot make a browser consume a link (login CSRF) either.
+
+const magicConfirmField = "confirm"
+
+func (s *Service) magicConfirmCookie() string {
+	if s.secure() {
+		return "__Host-nd_magic" // Secure, Path=/, no Domain: a sibling subdomain cannot plant it
+	}
+	return "nd_magic"
+}
+
+var magicPage = template.Must(template.New("magic").Parse(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta name="referrer" content="no-referrer"><title>Sign in to Nice Day Cloud</title></head>
+<body><main><h1>Sign in to Nice Day Cloud</h1>
+<p>Continue to finish signing in. The link works once and expires 15 minutes after it was sent.</p>
+<form method="post" action="{{.Action}}"><input type="hidden" name="confirm" value="{{.Confirm}}">
+<button type="submit">Continue</button></form></main></body></html>
+`))
+
+// handleMagicConfirm answers GET /auth/magic/{token}: a confirm page (or, for
+// Accept: application/json, {next: confirm, method, action, confirm}). It
+// does not touch the database, so prefetching a link changes nothing.
+func (s *Service) handleMagicConfirm(w http.ResponseWriter, r *http.Request) {
+	tok := r.PathValue("token")
+	if !session.WellFormed(tok) {
+		writeErr(w, http.StatusUnauthorized, "unauthorized", "")
+		return
+	}
+	confirm := session.NewSecret()
+	http.SetCookie(w, &http.Cookie{Name: s.magicConfirmCookie(), Value: confirm.Reveal(), Path: "/",
+		MaxAge: int(session.MagicLinkTTL.Seconds()), HttpOnly: true, Secure: s.secure(), SameSite: http.SameSiteStrictMode})
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	action := "/auth/magic/" + tok
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Accept")); mt == "application/json" {
+		writeJSON(w, http.StatusOK, map[string]string{"next": "confirm", "method": http.MethodPost,
+			"action": s.cfg.PublicURL + action, magicConfirmField: confirm.Reveal()})
+		return
+	}
+	h.Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	magicPage.Execute(w, struct{ Action, Confirm string }{action, confirm.Reveal()})
+}
+
+// magicConfirmed checks the POST: same-origin (Origin / Sec-Fetch-Site when
+// sent), and the confirm value in the body equal to the confirm cookie.
+func (s *Service) magicConfirmed(w http.ResponseWriter, r *http.Request) bool {
+	if o := r.Header.Get("Origin"); o != "" && o != s.publicOrigin() {
+		return false
+	}
+	if sf := r.Header.Get("Sec-Fetch-Site"); sf != "" && sf != "same-origin" && sf != "none" {
+		return false
+	}
+	ck, err := r.Cookie(s.magicConfirmCookie())
+	if err != nil || !session.WellFormed(ck.Value) {
+		return false
+	}
+	var got string
+	mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	switch mt {
+	case "application/x-www-form-urlencoded":
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+		if r.ParseForm() != nil {
+			return false
+		}
+		got = r.PostForm.Get(magicConfirmField)
+	case "application/json":
+		var in struct {
+			Confirm string `json:"confirm"`
+		}
+		if decode(w, r, &in) != nil {
+			return false
+		}
+		got = in.Confirm
+	default:
+		return false
+	}
+	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(ck.Value)) == 1
+}
+
+func (s *Service) publicOrigin() string {
+	u, err := url.Parse(s.cfg.PublicURL)
+	if err != nil {
+		return s.cfg.PublicURL
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// handleMagic answers POST /auth/magic/{token}: consumes the link once and
+// signs in (or creates the org for a signup link).
 func (s *Service) handleMagic(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
 	if !session.WellFormed(tok) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized", "")
 		return
 	}
+	if !s.magicConfirmed(w, r) {
+		writeErr(w, http.StatusForbidden, "csrf", "open the link and confirm on its page")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: s.magicConfirmCookie(), Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: s.secure(), SameSite: http.SameSiteStrictMode})
 	var email, purpose string
 	var org, signup *string
 	err := s.db.System(r.Context(), "magic_link_consume", func(ctx context.Context, tx store.Tx) error {

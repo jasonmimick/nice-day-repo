@@ -3,7 +3,9 @@
 package identity
 
 import (
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,13 +29,59 @@ func (e *env) setupSAML(o user, extra map[string]any) (*testidp.SAML, string) {
 	return idp, conn
 }
 
+// samlStart starts an SP-initiated login and remembers the browser-binding
+// cookie it sets, which acs then sends (like the browser would).
 func (e *env) samlStart(conn string) string {
 	e.t.Helper()
-	return e.expect(e.do("GET", "/auth/saml/"+conn+"/start", nil, creds{}), 302).hdr.Get("Location")
+	r := e.expect(e.do("GET", "/auth/saml/"+conn+"/start", nil, creds{}), 302)
+	for _, c := range (&http.Response{Header: r.hdr}).Cookies() {
+		if c.Name == samlCookie {
+			if e.samlBind == nil {
+				e.samlBind = map[string]string{}
+			}
+			e.samlBind[conn] = c.Value
+		}
+	}
+	return r.hdr.Get("Location")
 }
 
 func (e *env) acs(conn, form string) resp {
-	return e.do("POST", "/auth/saml/"+conn+"/acs", url.Values{"SAMLResponse": {form}}.Encode(), creds{})
+	return e.acsWithCookie(conn, form, e.samlBind[conn])
+}
+
+func (e *env) acsWithCookie(conn, form, bind string) resp {
+	var hdr []string
+	if bind != "" {
+		hdr = []string{"Cookie", samlCookie + "=" + bind}
+	}
+	return e.do("POST", "/auth/saml/"+conn+"/acs", url.Values{"SAMLResponse": {form}}.Encode(), creds{}, hdr...)
+}
+
+// TestSAMLResponseBoundToBrowser: a valid response for a login started in
+// another browser (the attacker's) is refused (login CSRF), and so is one
+// without the binding cookie.
+func TestSAMLResponseBoundToBrowser(t *testing.T) {
+	e := newEnv(t)
+	o := e.signup("acme", "owner@acme.test")
+	idp, conn := e.setupSAML(o, nil)
+	// The cookie is SameSite=None (the IdP posts cross-site), Secure, HttpOnly.
+	r := e.expect(e.do("GET", "/auth/saml/"+conn+"/start", nil, creds{}), 302)
+	sc := strings.Join(r.hdr.Values("Set-Cookie"), "\n")
+	for _, want := range []string{samlCookie + "=", "SameSite=None", "Secure", "HttpOnly", "Path=/auth/saml/" + conn + "/"} {
+		if !strings.Contains(sc, want) {
+			t.Errorf("binding cookie %q lacks %s", sc, want)
+		}
+	}
+	// Attacker's own login, posted from the victim's browser (no cookie, or
+	// the victim's cookie of another pending login).
+	form, _ := idp.Respond(e.samlStart(conn), testidp.Opts{Email: "owner@acme.test"})
+	e.expect(e.acsWithCookie(conn, form, ""), 401)
+	form, _ = idp.Respond(e.samlStart(conn), testidp.Opts{Email: "owner@acme.test"}) // attacker's login
+	e.samlStart(conn)                                                                // victim's own pending login
+	e.expect(e.acsWithCookie(conn, form, e.samlBind[conn]), 401)
+	// The matching browser succeeds.
+	form, _ = idp.Respond(e.samlStart(conn), testidp.Opts{Email: "owner@acme.test"})
+	e.expect(e.acs(conn, form), 302)
 }
 
 func TestSAMLLogin(t *testing.T) {

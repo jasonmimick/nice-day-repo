@@ -3,8 +3,13 @@
 package identity
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jasonmimick/nice-day-repo/cloud/internal/identity/session"
 )
@@ -21,7 +26,7 @@ func TestSignupAndMe(t *testing.T) {
 	}
 	// Taken slug: reported after the link is followed, never before.
 	e.expect(e.do("POST", "/auth/signup", map[string]string{"email": "x@other.test", "org_name": "A", "org_slug": "acme"}, creds{}), 202)
-	e.expect(e.do("GET", e.mail.link("x@other.test"), nil, creds{}), 409)
+	e.expect(e.useLink(e.mail.link("x@other.test")), 409)
 }
 
 func TestSignupNotOnSelfManaged(t *testing.T) {
@@ -51,22 +56,22 @@ func TestMagicLinkMustFail(t *testing.T) {
 	// Reused link.
 	e.expect(e.do("POST", "/auth/login", map[string]string{"email": "owner@acme.test"}, creds{}), 200)
 	l := e.mail.link("owner@acme.test")
-	e.expect(e.do("GET", l, nil, creds{}), 302)
-	e.expect(e.do("GET", l, nil, creds{}), 401)
+	e.expect(e.useLink(l), 302)
+	e.expect(e.useLink(l), 401)
 	// Expired link.
 	e.expect(e.do("POST", "/auth/login", map[string]string{"email": "owner@acme.test"}, creds{}), 200)
 	l = e.mail.link("owner@acme.test")
 	e.db.sql(t, `UPDATE magic_links SET expires_at = now() - interval '1 second' WHERE used_at IS NULL`)
-	e.expect(e.do("GET", l, nil, creds{}), 401)
+	e.expect(e.useLink(l), 401)
 	// Malformed and unknown.
 	e.expect(e.do("GET", "/auth/magic/short", nil, creds{}), 401)
-	e.expect(e.do("GET", "/auth/magic/"+session.NewSecret().Reveal(), nil, creds{}), 401)
+	e.expect(e.useLink("/auth/magic/"+session.NewSecret().Reveal()), 401)
 	// Link for a member deactivated after it was sent.
 	v := e.invite(o, "v@acme.test", "viewer")
 	e.expect(e.do("POST", "/auth/login", map[string]string{"email": "v@acme.test"}, creds{}), 200)
 	l = e.mail.link("v@acme.test")
 	e.db.sql(t, `UPDATE memberships SET active = false WHERE user_id = $1`, v.id)
-	e.expect(e.do("GET", l, nil, creds{}), 401)
+	e.expect(e.useLink(l), 401)
 }
 
 func TestLoginDoesNotRevealUsers(t *testing.T) {
@@ -173,7 +178,7 @@ func TestOrgSwitchIsANewLogin(t *testing.T) {
 	// Switch: a login for acme, which replaces (revokes) the beta session.
 	e.expect(e.do("POST", "/auth/login", map[string]string{"email": "owner@beta.test", "org": "acme"}, creds{}), 200)
 	l := e.mail.link("owner@beta.test")
-	r := e.expect(e.do("GET", l, nil, creds{cookie: b.c.cookie}), 302)
+	r := e.expect(e.useLink(l, b.c.cookie), 302)
 	sw := e.sessionFor(r.cookie(), "owner@beta.test")
 	if sw.slug != "acme" {
 		t.Fatalf("switched to %s", sw.slug)
@@ -189,8 +194,13 @@ func TestOrgSwitchIsANewLogin(t *testing.T) {
 func TestSessionCookieFlags(t *testing.T) {
 	e := newEnv(t)
 	e.expect(e.do("POST", "/auth/signup", map[string]string{"email": "o@a.test", "org_name": "A", "org_slug": "acme"}, creds{}), 202)
-	r := e.expect(e.do("GET", e.mail.link("o@a.test"), nil, creds{}), 302)
-	sc := r.hdr.Get("Set-Cookie")
+	r := e.expect(e.useLink(e.mail.link("o@a.test")), 302)
+	sc := ""
+	for _, h := range r.hdr.Values("Set-Cookie") {
+		if strings.HasPrefix(h, "nd_session=") {
+			sc = h
+		}
+	}
 	for _, want := range []string{"nd_session=", "HttpOnly", "Secure", "SameSite=Lax", "Path=/"} {
 		if !strings.Contains(sc, want) {
 			t.Errorf("cookie %q lacks %s", sc, want)
@@ -198,5 +208,142 @@ func TestSessionCookieFlags(t *testing.T) {
 	}
 	if r.hdr.Get("Location") != publicURL+"/" {
 		t.Errorf("redirect to %q", r.hdr.Get("Location"))
+	}
+}
+
+// TestMagicLinkGetDoesNotConsume: opening a link (a mail scanner's GET, any
+// number of times) leaves it usable; only the confirm POST consumes it, and
+// that POST needs the confirm cookie and the matching form value.
+func TestMagicLinkGetDoesNotConsume(t *testing.T) {
+	e := newEnv(t)
+	e.signup("acme", "owner@acme.test")
+	e.expect(e.do("POST", "/auth/login", map[string]string{"email": "owner@acme.test"}, creds{}), 200)
+	l := e.mail.link("owner@acme.test")
+	for i := 0; i < 3; i++ {
+		g := e.expect(e.do("GET", l, nil, creds{}), 200)
+		if g.cookie() != "" {
+			t.Fatal("GET set a session")
+		}
+		for _, h := range []string{"Cache-Control", "Referrer-Policy", "Content-Security-Policy"} {
+			if g.hdr.Get(h) == "" {
+				t.Errorf("confirm page lacks %s", h)
+			}
+		}
+	}
+	if n := e.db.scalar(t, `SELECT count(*) FROM magic_links WHERE email = 'owner@acme.test' AND used_at IS NOT NULL AND purpose = 'login'`).(int64); n != 0 {
+		t.Fatalf("GET consumed the link (%d used)", n)
+	}
+	// JSON confirm for API clients.
+	j := e.expect(e.do("GET", l, nil, creds{}, "Accept", "application/json"), 200).json(t)
+	if j["next"] != "confirm" || j["method"] != "POST" || j["confirm"] == "" {
+		t.Fatal(j)
+	}
+
+	g := e.expect(e.do("GET", l, nil, creds{}), 200)
+	ck, val := e.confirmOf(g)
+	other := session.NewSecret().Reveal()
+	form := func(v string) string { return url.Values{"confirm": {v}}.Encode() }
+	// Must fail, and must not consume the link.
+	e.expect(e.do("POST", l, form(val), creds{}), 403)                                              // no confirm cookie (cross-site)
+	e.expect(e.do("POST", l, "", creds{}, "Cookie", ck), 403)                                       // no form value
+	e.expect(e.do("POST", l, form(other), creds{}, "Cookie", ck), 403)                              // wrong form value
+	e.expect(e.do("POST", l, form(val), creds{}, "Cookie", ck, "Origin", "https://evil.test"), 403) // cross-origin
+	e.expect(e.do("POST", l, form(val), creds{}, "Cookie", ck, "Sec-Fetch-Site", "cross-site"), 403)
+	e.expect(e.do("POST", l, nil, creds{}, "Cookie", ck), 403) // no body
+	// The right POST works once.
+	r := e.expect(e.do("POST", l, form(val), creds{}, "Cookie", ck, "Origin", publicURL, "Sec-Fetch-Site", "same-origin"), 302)
+	if r.cookie() == "" {
+		t.Fatal("no session")
+	}
+	e.expect(e.do("POST", l, form(val), creds{}, "Cookie", ck), 401)
+	// JSON POST form of the confirm works too.
+	e.expect(e.do("POST", "/auth/login", map[string]string{"email": "owner@acme.test"}, creds{}), 200)
+	l = e.mail.link("owner@acme.test")
+	var jck string
+	// The cookie that goes with this JSON answer is the one it set.
+	jr := e.do("GET", l, nil, creds{}, "Accept", "application/json")
+	for _, c := range (&http.Response{Header: jr.hdr}).Cookies() {
+		if strings.HasSuffix(c.Name, "nd_magic") {
+			jck = c.Name + "=" + c.Value
+		}
+	}
+	jv := jr.json(t)["confirm"].(string)
+	e.expect(e.do("POST", l, map[string]string{"confirm": jv}, creds{}, "Cookie", jck), 302)
+}
+
+// TestLoginEnforcedOrgDoesNotRevealMembership: with an org named, an
+// SSO-enforced org answers redirect for members, non-members and owners
+// alike; owners are additionally mailed a break-glass link.
+func TestLoginEnforcedOrgDoesNotRevealMembership(t *testing.T) {
+	e, idp := oidcEnv(t)
+	o := e.signup("acme", "owner@acme.test")
+	e.invite(o, "v@gmail.test", "viewer")
+	e.setupOIDC(o, idp, nil)
+	e.verifyDomain(o, "acme.test")
+	e.expect(e.do("PUT", "/api/v1/orgs/acme/sso", map[string]any{"kind": "oidc", "enabled": true, "sso_enforced": true,
+		"oidc": map[string]string{"issuer": idp.Issuer(), "client_id": "client-1"}}, o.c), 200)
+	var first map[string]any
+	for _, em := range []string{"v@gmail.test", "stranger@gmail.test", "owner@acme.test", "nobody@acme.test"} {
+		m := e.expect(e.do("POST", "/auth/login", map[string]string{"email": em, "org": "acme"}, creds{}), 200).json(t)
+		u, _ := url.Parse(fmt.Sprint(m["redirect_url"]))
+		m["redirect_url"] = u.Path // login_hint differs by email
+		if first == nil {
+			first = m
+		} else if fmt.Sprint(m) != fmt.Sprint(first) {
+			t.Fatalf("%s: %v differs from %v", em, m, first)
+		}
+	}
+	if first["next"] != "redirect" {
+		t.Fatal(first)
+	}
+	if e.mail.link("owner@acme.test") == "" {
+		t.Fatal("owner got no break-glass link")
+	}
+	if e.mail.link("v@gmail.test") != "" || e.mail.link("stranger@gmail.test") != "" {
+		t.Fatal("link mailed to a member of an enforced org")
+	}
+}
+
+// gateMailer blocks Send while gate is closed (nil gate: no blocking).
+type gateMailer struct {
+	*captureMailer
+	gate chan struct{}
+}
+
+func (g *gateMailer) Send(ctx context.Context, m Message) error {
+	if g.gate != nil {
+		<-g.gate
+	}
+	return g.captureMailer.Send(ctx, m)
+}
+
+// TestLoginAnswersBeforeMailing: the answer for a member does not wait for
+// the mail server (or the link insert), so response time does not tell a
+// member from a stranger.
+func TestLoginAnswersBeforeMailing(t *testing.T) {
+	gm := &gateMailer{captureMailer: &captureMailer{}}
+	e := newEnv(t, func(c *Config) { c.Mailer = gm })
+	gm.captureMailer.wait = e.svc.Wait
+	e.mail = gm.captureMailer
+	e.signup("acme", "owner@acme.test")
+	for _, body := range []map[string]string{{"email": "owner@acme.test"}, {"email": "owner@acme.test", "org": "acme"}} {
+		gm.gate = make(chan struct{})
+		done := make(chan resp, 1)
+		go func() { done <- e.do("POST", "/auth/login", body, creds{}) }()
+		select {
+		case r := <-done:
+			if r.code != 200 {
+				t.Fatalf("%d %s", r.code, r.body)
+			}
+		case <-time.After(5 * time.Second):
+			close(gm.gate) // let the blocked handler finish so cleanup does not hang
+			<-done
+			t.Fatalf("%v: login waited for the mailer", body)
+		}
+		close(gm.gate)
+		if e.mail.link("owner@acme.test") == "" {
+			t.Fatal("link not mailed")
+		}
+		gm.gate = nil
 	}
 }

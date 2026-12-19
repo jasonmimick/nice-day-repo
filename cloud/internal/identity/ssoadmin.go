@@ -211,6 +211,11 @@ func (s *Service) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 			}
+			// A changed mapping applies now, not at each member's next group
+			// change: removing an admin mapping must remove the admin role.
+			if err := s.recomputeRoles(ctx, tx, r, `SELECT DISTINCT user_id::text FROM scim_group_members WHERE org_id = $1`); err != nil {
+				return err
+			}
 		}
 		var enforced bool
 		if err := tx.QueryRow(ctx, `SELECT sso_enforced FROM orgs WHERE id = $1`, org).Scan(&enforced); err != nil {

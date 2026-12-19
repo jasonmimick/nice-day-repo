@@ -100,7 +100,7 @@ func TestAPIKeyCreateRules(t *testing.T) {
 	b["fleet"] = "ci"
 	e.expect(post(o.c, b), 201)
 	// A key cannot mint a key above its own role, and viewers cannot manage keys.
-	adminKey, _ := e.apiKey(o, "admin", "", 3600)
+	adminKey, _ := e.apiKey(o, "admin", "", 7200) // outlives the 3600 s keys it mints
 	e.expect(post(creds{bearer: adminKey}, base("admin")), 201)
 	viewerKey, _ := e.apiKey(o, "viewer", "", 3600)
 	e.expect(post(creds{bearer: viewerKey}, base("viewer")), 403)
@@ -232,4 +232,25 @@ func TestSCIMTokenNotAcceptedOnConsoleAPI(t *testing.T) {
 	// And an API key is not a SCIM token.
 	k, _ := e.apiKey(o, "admin", "", 3600)
 	e.expect(e.do("GET", "/scim/v2/Users", nil, creds{bearer: k}), 401)
+}
+
+// TestAPIKeyCannotOutliveCreatorKey: an admin key can mint keys, but not ones
+// that expire after it does (no lifetime escalation).
+func TestAPIKeyCannotOutliveCreatorKey(t *testing.T) {
+	e := newEnv(t)
+	o := e.signup("acme", "owner@acme.test")
+	k, _ := e.apiKey(o, "admin", "", 7200)
+	body := func(exp int) map[string]any {
+		return map[string]any{"name": uniq("k"), "role": "viewer", "expires_in_seconds": exp}
+	}
+	e.expect(e.do("POST", "/api/v1/orgs/acme/api-keys", body(31536000), creds{bearer: k}), 422)
+	e.expect(e.do("POST", "/api/v1/orgs/acme/api-keys", body(3600), creds{bearer: k}), 201)
+	// Sessions are not bound by this rule.
+	e.expect(e.do("POST", "/api/v1/orgs/acme/api-keys", body(31536000), o.c), 201)
+}
+
+func TestNULInJSONIsInvalid(t *testing.T) {
+	e := newEnv(t)
+	o := e.signup("acme", "owner@acme.test")
+	e.expect(e.do("POST", "/api/v1/orgs/acme/api-keys", map[string]any{"name": "a\x00", "role": "viewer", "expires_in_seconds": 3600}, o.c), 422)
 }

@@ -46,6 +46,18 @@ var (
 
 const providerCacheTTL = time.Hour
 
+// maxSkew is how far in the future an ID token's iat may be.
+const maxSkew = 5 * time.Minute
+
+// signingAlgs are the ID token algorithms accepted, whatever the discovery
+// document advertises: asymmetric only, so never "none" and never an HMAC
+// keyed with something public (client secrets are not used to sign).
+var signingAlgs = []string{
+	gooidc.RS256, gooidc.RS384, gooidc.RS512,
+	gooidc.ES256, gooidc.ES384, gooidc.ES512,
+	gooidc.PS256, gooidc.PS384, gooidc.PS512, gooidc.EdDSA,
+}
+
 // RP is a relying party for any number of connections. Providers (discovery
 // documents and JWKS) are cached per issuer.
 type RP struct {
@@ -141,9 +153,13 @@ func (rp *RP) Exchange(ctx context.Context, c Connection, code, verifier, nonce 
 }
 
 func (rp *RP) verify(ctx context.Context, p *gooidc.Provider, c Connection, raw, nonce string) (Identity, error) {
-	v := p.Verifier(&gooidc.Config{ClientID: c.ClientID, Now: rp.now})
+	v := p.Verifier(&gooidc.Config{ClientID: c.ClientID, Now: rp.now, SupportedSigningAlgs: signingAlgs})
 	idt, err := v.Verify(rp.ctx(ctx), raw)
 	if err != nil {
+		return Identity{}, ErrToken
+	}
+	// go-oidc checks exp (and nbf with 5 minutes of leeway) but not iat.
+	if idt.IssuedAt.After(rp.now().Add(maxSkew)) {
 		return Identity{}, ErrToken
 	}
 	if nonce == "" || subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(nonce)) != 1 {

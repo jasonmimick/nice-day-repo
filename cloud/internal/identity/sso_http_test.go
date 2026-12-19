@@ -246,7 +246,7 @@ func TestEnforcedSSOAndBreakGlass(t *testing.T) {
 	pending := e.mail.link("v@gmail.test")
 	e.expect(e.do("PUT", "/api/v1/orgs/acme/sso", map[string]any{"kind": "oidc", "enabled": true, "sso_enforced": true,
 		"oidc": map[string]string{"issuer": idp.Issuer(), "client_id": "client-1"}}, o.c), 200)
-	e.expect(e.do("GET", pending, nil, creds{}), 401)
+	e.expect(e.useLink(pending), 401)
 	// Members are sent to SSO; no link is mailed.
 	m := e.expect(e.do("POST", "/auth/login", map[string]string{"email": "v@gmail.test", "org": "acme"}, creds{}), 200).json(t)
 	if m["next"] != "redirect" || e.mail.link("v@gmail.test") != "" {
@@ -254,9 +254,10 @@ func TestEnforcedSSOAndBreakGlass(t *testing.T) {
 	}
 	e.expect(e.oidcLogin(idp, conn, "v@gmail.test"), 302)
 	_ = v
-	// Owner keeps an audited break-glass link.
+	// Owner keeps an audited break-glass link (the answer is still the
+	// redirect everyone gets, so it does not reveal who is an owner).
 	m = e.expect(e.do("POST", "/auth/login", map[string]string{"email": "owner@acme.test", "org": "acme"}, creds{}), 200).json(t)
-	if m["next"] != "check_email" {
+	if m["next"] != "redirect" {
 		t.Fatal(m)
 	}
 	bg := e.follow("owner@acme.test")

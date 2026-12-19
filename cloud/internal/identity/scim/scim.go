@@ -3,11 +3,14 @@
 package scim
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Schema URNs (RFC 7643, RFC 7644).
@@ -55,10 +58,17 @@ func ParseFilter(s string, allowed ...string) (Filter, error) {
 		return Filter{}, ErrFilter
 	}
 	var v string
-	if err := json.Unmarshal([]byte(q), &v); err != nil {
+	if err := json.Unmarshal([]byte(q), &v); err != nil || !cleanText(v) {
 		return Filter{}, ErrFilter
 	}
 	return Filter{Attr: attr, Value: v}, nil
+}
+
+// cleanText reports whether s can be stored as Postgres text: valid UTF-8
+// (encoding/json replaces invalid bytes) and no NUL, which Postgres rejects
+// with an error that would otherwise surface as a 500.
+func cleanText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
 
 func contains(xs []string, x string) bool {
@@ -173,9 +183,20 @@ func Error(w http.ResponseWriter, status int, scimType, detail string) {
 	Write(w, status, body)
 }
 
+// ErrNUL is a body with a NUL character in a string, which Postgres text
+// cannot hold.
+var ErrNUL = errors.New("scim: NUL character in body")
+
 // Decode reads a JSON body of at most MaxBodyBytes.
 func Decode(w http.ResponseWriter, r *http.Request, v any) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBodyBytes)).Decode(v)
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(b, []byte(`\u0000`)) {
+		return ErrNUL
+	}
+	return json.Unmarshal(b, v)
 }
 
 // Paging reads startIndex (1-based) and count (0..200, default 100).

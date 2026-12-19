@@ -245,6 +245,12 @@ func (s *Service) applyUserChange(r *http.Request, id string, c userChange) (sci
 		}
 		org := string(p.Org)
 		if c.email != "" && c.email != m.email {
+			// Re-linking an owner would hand the org to whoever owns the new
+			// address: a SCIM token must not be able to reach owner.
+			if m.role == "owner" {
+				detail = "an owner's email cannot be changed through SCIM"
+				return errSCIMConflict
+			}
 			if detail, err = s.relink(ctx, tx, r, m, c.email); err != nil {
 				return err
 			}
@@ -731,7 +737,7 @@ func (s *Service) scimGroupPatch(w http.ResponseWriter, r *http.Request) {
 					detail = "displayName"
 					return errSCIMInvalid
 				}
-				if err := renameGroup(ctx, tx, g.id, v); err != nil {
+				if err := s.renameGroup(ctx, tx, r, g.id, v); err != nil {
 					return err
 				}
 			case kind == "replace" && path == "":
@@ -744,7 +750,7 @@ func (s *Service) scimGroupPatch(w http.ResponseWriter, r *http.Request) {
 					return errSCIMInvalid
 				}
 				if obj.DisplayName != "" {
-					if err := renameGroup(ctx, tx, g.id, obj.DisplayName); err != nil {
+					if err := s.renameGroup(ctx, tx, r, g.id, obj.DisplayName); err != nil {
 						return err
 					}
 				}
@@ -814,12 +820,45 @@ func (s *Service) scimGroupPatch(w http.ResponseWriter, r *http.Request) {
 	scim.Write(w, http.StatusOK, s.groupResource(g))
 }
 
-func renameGroup(ctx context.Context, tx store.Tx, id, name string) error {
+// renameGroup renames a group and recomputes its members' roles: mappings
+// may match a group by display name, so a rename can grant or remove a role.
+func (s *Service) renameGroup(ctx context.Context, tx store.Tx, r *http.Request, id, name string) error {
 	_, err := tx.Exec(ctx, `UPDATE scim_groups SET display_name = $3 WHERE org_id = $1 AND id = $2::uuid`, string(tx.Org()), id, strings.TrimSpace(name))
 	if sqlState(err) == uniqueViolation {
 		return errSCIMConflict
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return s.recomputeRoles(ctx, tx, r, `SELECT user_id::text FROM scim_group_members WHERE org_id = $1 AND group_id = $2::uuid`, id)
+}
+
+// recomputeRoles runs recomputeRole for every user id the query returns
+// (bound to the org as $1, then args).
+func (s *Service) recomputeRoles(ctx context.Context, tx store.Tx, r *http.Request, q string, args ...any) error {
+	rows, err := tx.Query(ctx, q, append([]any{string(tx.Org())}, args...)...)
+	if err != nil {
+		return err
+	}
+	var users []string
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			rows.Close()
+			return err
+		}
+		users = append(users, u)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, u := range users {
+		if err := s.recomputeRole(ctx, tx, r, u); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) replaceMembers(ctx context.Context, tx store.Tx, r *http.Request, g scimGroup, ms []scim.Member) error {

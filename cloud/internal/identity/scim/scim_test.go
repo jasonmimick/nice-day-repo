@@ -22,7 +22,7 @@ func TestParseFilterMustFail(t *testing.T) {
 		``, `userName`, `userName eq`, `userName eq alice`, `userName ne "a"`, `userName co "a"`,
 		`userName eq "a" or userName eq "b"`, `userName eq "a" and active eq true`,
 		`userName eq "a`, `password eq "x"`, `displayName eq "x"`, `userName eq "a"" or 1=1 --"`,
-		`userName eq 'a'`, `emails[type eq "work"].value eq "a"`,
+		`userName eq 'a'`, `emails[type eq "work"].value eq "a"`, `userName eq "a\u0000b"`,
 	} {
 		if _, err := ParseFilter(s, "userName", "externalId"); err == nil {
 			t.Errorf("accepted %q", s)
@@ -40,4 +40,17 @@ func TestBool(t *testing.T) {
 	if _, ok := Bool(json.RawMessage(`"maybe"`)); ok {
 		t.Error("accepted maybe")
 	}
+}
+
+// FuzzParseFilter: never panics, and an accepted value is clean text.
+func FuzzParseFilter(f *testing.F) {
+	for _, s := range []string{`userName eq "a"`, `externalId eq "\u0000"`, `userName eq "\ud800"`, `x eq "`} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		flt, err := ParseFilter(s, "userName", "externalId")
+		if err == nil && !cleanText(flt.Value) {
+			t.Fatalf("accepted unclean value %q", flt.Value)
+		}
+	})
 }

@@ -7,6 +7,7 @@ package testidp
 
 import (
 	"crypto"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -37,6 +38,10 @@ type OIDC struct {
 	Mutate func(claims map[string]any)
 	// SignWith, if set, signs ID tokens with this key instead (bad signature).
 	SignWith *rsa.PrivateKey
+	// Alg, if set to "none" or "HS256", produces an unsigned token or one
+	// HMAC-signed with the client secret, and discovery advertises it (a
+	// hostile or misconfigured IdP).
+	Alg string
 
 	mu    sync.Mutex
 	codes map[string]grant
@@ -74,7 +79,7 @@ func (o *OIDC) discovery(w http.ResponseWriter, r *http.Request) {
 		"authorization_endpoint":                o.Issuer() + "/authorize",
 		"token_endpoint":                        o.Issuer() + "/token",
 		"jwks_uri":                              o.Issuer() + "/jwks",
-		"id_token_signing_alg_values_supported": []string{"RS256"},
+		"id_token_signing_alg_values_supported": o.algs(),
 	})
 }
 
@@ -142,8 +147,27 @@ func (o *OIDC) token(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Sign returns an RS256 JWT of claims.
+func (o *OIDC) algs() []string {
+	if o.Alg != "" {
+		return []string{o.Alg, "RS256"}
+	}
+	return []string{"RS256"}
+}
+
+// Sign returns an RS256 JWT of claims (or per Alg).
 func (o *OIDC) Sign(claims map[string]any) string {
+	switch o.Alg {
+	case "none", "HS256":
+		h, _ := json.Marshal(map[string]string{"alg": o.Alg, "typ": "JWT", "kid": "k1"})
+		c, _ := json.Marshal(claims)
+		in := b64(h) + "." + b64(c)
+		if o.Alg == "none" {
+			return in + "."
+		}
+		m := hmac.New(sha256.New, []byte(o.ClientSecret))
+		m.Write([]byte(in))
+		return in + "." + b64(m.Sum(nil))
+	}
 	k := o.Key
 	if o.SignWith != nil {
 		k = o.SignWith

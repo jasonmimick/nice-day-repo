@@ -258,9 +258,13 @@ func (s *Service) handleMembersList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// ownerCount counts active owners and locks their rows until the transaction
+// ends, so two concurrent demotions or removals cannot both see "two owners"
+// and leave none.
 func ownerCount(ctx context.Context, tx store.Tx) (int, error) {
 	var n int
-	err := tx.QueryRow(ctx, `SELECT count(*) FROM memberships WHERE org_id = $1 AND role = 'owner' AND active`, string(tx.Org())).Scan(&n)
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM memberships
+		WHERE org_id = $1 AND role = 'owner' AND active FOR UPDATE) o`, string(tx.Org())).Scan(&n)
 	return n, err
 }
 
@@ -616,6 +620,18 @@ func (s *Service) handleKeyCreate(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			fleet = &f
+		}
+		// A key that creates a key cannot extend its own lifetime through it.
+		if p.Kind == KindAPIKey {
+			var longer bool
+			if err := tx.QueryRow(ctx, `SELECT now() + make_interval(secs => $3) > expires_at FROM api_keys WHERE org_id = $1 AND id = $2`,
+				string(p.Org), p.ID, *in.ExpiresIn).Scan(&longer); err != nil {
+				return err
+			}
+			if longer {
+				msg = "a key cannot create a key that outlives it"
+				return errInvalid
+			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO api_keys (id, org_id, fleet_id, name, role, sha256, created_by, expires_at)
 			VALUES ($1, $2, $3::uuid, $4, $5, $6, $7, now() + make_interval(secs => $8))`,

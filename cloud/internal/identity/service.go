@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jasonmimick/nice-day-repo/cloud/internal/audit"
@@ -90,6 +91,9 @@ type Service struct {
 	rp      *oidc.RP
 	idp     *http.Client
 	log     *slog.Logger
+
+	bg    sync.WaitGroup
+	bgSem chan struct{}
 }
 
 // New builds the service. db, kms, secrets and aud must be non-nil.
@@ -118,7 +122,7 @@ func New(cfg Config, db store.DB, kms cloud.KMS, secrets cloud.Secrets, aud audi
 		idp = safehttp.New(cfg.SSOAllowPrivateNetworks)
 	}
 	return &Service{cfg: cfg, db: db, kms: kms, secrets: secrets, audit: aud,
-		rp: oidc.New(idp), idp: idp, log: cfg.Logger}, nil
+		rp: oidc.New(idp), idp: idp, log: cfg.Logger, bgSem: make(chan struct{}, maxBackground)}, nil
 }
 
 // Middleware authenticates console API requests (session cookie or API key),
@@ -158,7 +162,8 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /setup", s.handleSetup)
 	mux.HandleFunc("POST /auth/login", s.handleLogin)
 	mux.HandleFunc("POST /auth/signup", s.handleSignup)
-	mux.HandleFunc("GET /auth/magic/{token}", s.handleMagic)
+	mux.HandleFunc("GET /auth/magic/{token}", s.handleMagicConfirm)
+	mux.HandleFunc("POST /auth/magic/{token}", s.handleMagic)
 	mux.HandleFunc("POST /auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /auth/oidc/{connection}/start", s.handleOIDCStart)
 	mux.HandleFunc("GET /auth/oidc/{connection}/callback", s.handleOIDCCallback)
@@ -194,6 +199,38 @@ func (s *Service) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (s *Service) now() time.Time { return time.Now() }
+
+// maxBackground bounds concurrent background tasks (login and signup mail).
+const maxBackground = 64
+
+// background runs f after the response is decided, so that work which depends
+// on whether a user exists (creating a link, talking to the mail server) does
+// not show in response times. A full queue drops the task: the caller has
+// already given the same answer either way. f must not log secrets; its error
+// is logged by message only.
+func (s *Service) background(ctx context.Context, task string, f func(ctx context.Context) error) {
+	select {
+	case s.bgSem <- struct{}{}:
+	default:
+		s.log.WarnContext(ctx, "identity background queue full; task dropped", "task", task)
+		return
+	}
+	s.bg.Add(1)
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		defer s.bg.Done()
+		defer func() { <-s.bgSem }()
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := f(ctx); err != nil {
+			s.log.ErrorContext(ctx, "identity background task failed", "task", task, "err", err.Error())
+		}
+	}()
+}
+
+// Wait blocks until background tasks (login and signup mail) have finished.
+// cmd/cloud calls it on graceful shutdown, after the HTTP server stops.
+func (s *Service) Wait() { s.bg.Wait() }
 
 // actor is the audit actor for a principal.
 func actor(p Principal) audit.Actor {

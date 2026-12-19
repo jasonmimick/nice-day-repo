@@ -5,6 +5,7 @@ package identity
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -23,7 +24,10 @@ import (
 
 const (
 	stateCookie = "nd_sso_state"
-	stateTTL    = 10 * time.Minute
+	// samlCookie binds an SP-initiated SAML login to the browser that started
+	// it. The IdP POSTs the response cross-site, so it must be SameSite=None.
+	samlCookie = "nd_saml_req"
+	stateTTL   = 10 * time.Minute
 )
 
 // connConfig is sso_connections.config. It never holds secrets.
@@ -306,11 +310,26 @@ func (s *Service) handleSAMLStart(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.storeState(r.Context(), c, reqID, "", ""); err != nil {
+	// The request ID alone is not enough: an attacker can start a login,
+	// get a response for their own account and post it from the victim's
+	// browser (login CSRF). The browser must also hold this secret, whose
+	// hash is stored with the pending request.
+	bind := session.NewSecret()
+	if err := s.storeState(r.Context(), c, reqID, hex.EncodeToString(session.Hash(bind.Reveal())), ""); err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	http.SetCookie(w, s.samlBindCookie(c.id, bind.Reveal(), int(stateTTL.Seconds())))
 	http.Redirect(w, r, u, http.StatusFound)
+}
+
+func (s *Service) samlBindCookie(conn, value string, maxAge int) *http.Cookie {
+	c := &http.Cookie{Name: samlCookie, Value: value, Path: "/auth/saml/" + conn + "/", MaxAge: maxAge,
+		HttpOnly: true, Secure: s.secure(), SameSite: http.SameSiteNoneMode}
+	if !s.secure() {
+		c.SameSite = http.SameSiteLaxMode // browsers drop SameSite=None without Secure
+	}
+	return c
 }
 
 // replayCache records accepted assertion IDs per org in saml_replay.
@@ -371,13 +390,21 @@ func (s *Service) handleSAMLACS(w http.ResponseWriter, r *http.Request) {
 	}
 	var reqIDs []string
 	if irt != "" {
-		_, _, ok, err := s.consumeState(ctx, c, irt)
+		bind, _, ok, err := s.consumeState(ctx, c, irt)
 		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
 		if !ok {
 			s.loginFailed(r, c, "saml", errors.New("unknown or reused request id"))
+			writeErr(w, http.StatusUnauthorized, "unauthorized", "")
+			return
+		}
+		http.SetCookie(w, s.samlBindCookie(c.id, "", -1))
+		ck, _ := r.Cookie(samlCookie)
+		if ck == nil || !session.WellFormed(ck.Value) ||
+			subtle.ConstantTimeCompare([]byte(hex.EncodeToString(session.Hash(ck.Value))), []byte(bind)) != 1 {
+			s.loginFailed(r, c, "saml", errors.New("response for a login started in another browser"))
 			writeErr(w, http.StatusUnauthorized, "unauthorized", "")
 			return
 		}

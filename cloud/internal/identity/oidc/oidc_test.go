@@ -73,6 +73,7 @@ func TestMustFail(t *testing.T) {
 		{"email not verified", func(m map[string]any) { m["email_verified"] = false }, nil, "", ErrEmail},
 		{"no email", func(m map[string]any) { delete(m, "email") }, nil, "", ErrEmail},
 		{"multi aud wrong azp", func(m map[string]any) { m["aud"] = []string{"client-1", "x"}; m["azp"] = "x" }, nil, "", ErrToken},
+		{"iat in the future", func(m map[string]any) { m["iat"] = time.Now().Add(time.Hour).Unix() }, nil, "", ErrToken},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,6 +82,20 @@ func TestMustFail(t *testing.T) {
 			_, err := login(t, idp, rp, c, "a@example.com", tc.nonce)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("want %v, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestAlgRestrictions: an unsigned token and one HMAC-signed with the client
+// secret are refused even when discovery advertises those algorithms.
+func TestAlgRestrictions(t *testing.T) {
+	for _, alg := range []string{"none", "HS256"} {
+		t.Run(alg, func(t *testing.T) {
+			idp, rp, c := setup(t)
+			idp.Alg = alg
+			if _, err := login(t, idp, rp, c, "a@example.com", ""); !errors.Is(err, ErrToken) {
+				t.Fatalf("want ErrToken, got %v", err)
 			}
 		})
 	}

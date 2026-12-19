@@ -217,3 +217,73 @@ func TestEmailChangeCannotTakeOverOtherOrg(t *testing.T) {
 	e.expect(e.do("PATCH", "/scim/v2/Users/"+id, map[string]any{"schemas": []string{scim.PatchSchema},
 		"Operations": []map[string]any{{"op": "replace", "path": "userName", "value": "carol@acme.test"}}}, c), 409)
 }
+
+// TestSCIMCannotReachOwner: a SCIM token can neither re-link an owner's
+// membership to another email (which would hand the org to that address)
+// nor produce owner through groups.
+func TestSCIMCannotReachOwner(t *testing.T) {
+	e := newEnv(t)
+	o := e.signup("acme", "owner@acme.test")
+	e.invite(o, "second@acme.test", "owner") // not the last owner: only the relink rule applies
+	c := creds{bearer: e.scimToken(o, 0)}
+	ownerSCIM := e.db.scalar(t, `SELECT scim_id::text FROM memberships WHERE user_id = $1`, o.id).(string)
+	e.expect(e.do("PATCH", "/scim/v2/Users/"+ownerSCIM, map[string]any{"schemas": []string{scim.PatchSchema},
+		"Operations": []map[string]any{{"op": "replace", "path": "userName", "value": "attacker@evil.test"}}}, c), 409)
+	put := scimUser("attacker@evil.test")
+	e.expect(e.do("PUT", "/scim/v2/Users/"+ownerSCIM, put, c), 409)
+	if n := e.db.scalar(t, `SELECT count(*) FROM memberships m JOIN users u ON u.id = m.user_id
+		WHERE m.org_id = $1 AND u.email = 'attacker@evil.test'`, o.org).(int64); n != 0 {
+		t.Fatal("owner membership re-linked")
+	}
+	e.login("owner@acme.test") // the owner still signs in
+}
+
+// TestSCIMRoleMappingChangesApplyNow: renaming a group or changing the
+// group -> role mapping recomputes members' roles immediately.
+func TestSCIMRoleMappingChangesApplyNow(t *testing.T) {
+	e := newEnv(t)
+	o := e.signup("acme", "owner@acme.test")
+	c := creds{bearer: e.scimToken(o, 0)}
+	md := string(testidpMetadata())
+	sso := func(roles map[string]string) {
+		e.expect(e.do("PUT", "/api/v1/orgs/acme/sso", map[string]any{"kind": "saml", "group_roles": roles,
+			"saml": map[string]string{"idp_metadata_xml": md}}, o.c), 200)
+	}
+	sso(map[string]string{"Platform": "admin"})
+	uid := e.expect(e.do("POST", "/scim/v2/Users", scimUser("alice@acme.test"), c), 201).json(t)["id"].(string)
+	role := func() string { return e.db.scalar(t, `SELECT role FROM memberships WHERE scim_id = $1`, uid).(string) }
+	g := e.expect(e.do("POST", "/scim/v2/Groups", map[string]any{"schemas": []string{scim.GroupSchema}, "displayName": "Platform",
+		"members": []map[string]string{{"value": uid}}}, c), 201).json(t)["id"].(string)
+	if role() != "admin" {
+		t.Fatal(role())
+	}
+	// Rename away from the mapped name: admin is removed.
+	e.expect(e.do("PATCH", "/scim/v2/Groups/"+g, map[string]any{"schemas": []string{scim.PatchSchema},
+		"Operations": []map[string]any{{"op": "replace", "path": "displayName", "value": "Interns"}}}, c), 200)
+	if role() != "viewer" {
+		t.Fatalf("after rename: %s", role())
+	}
+	// Mapping changed in the console to cover the new name: granted now.
+	sso(map[string]string{"Interns": "auditor"})
+	if role() != "auditor" {
+		t.Fatalf("after mapping change: %s", role())
+	}
+	// Mapping removed: back to viewer now.
+	sso(map[string]string{})
+	if role() != "viewer" {
+		t.Fatalf("after mapping removal: %s", role())
+	}
+}
+
+// TestSCIMNULIsBadRequest: NUL in a filter or body is a 400, not a database
+// error (500).
+func TestSCIMNULIsBadRequest(t *testing.T) {
+	e := newEnv(t)
+	o := e.signup("acme", "owner@acme.test")
+	c := creds{bearer: e.scimToken(o, 0)}
+	e.expect(e.do("GET", "/scim/v2/Users?filter="+url.QueryEscape(`externalId eq "a\u0000b"`), nil, c), 400)
+	e.expect(e.do("POST", "/scim/v2/Groups", map[string]any{"displayName": "G\x00"}, c), 400)
+	u := scimUser("nul@acme.test")
+	u["displayName"] = "a\x00b"
+	e.expect(e.do("POST", "/scim/v2/Users", u, c), 400)
+}
