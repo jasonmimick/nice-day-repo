@@ -1,0 +1,38 @@
+// Nice Day Repo for Zellij. Merge into the keybinds block of
+// ~/.config/zellij/config.kdl. Needs niceday-hook in ~/.local/bin.
+//
+//   Alt y   floating pane: niceday scan (read-only)
+//   Alt u   floating pane: dry run, then y/N before niceday tow --yes
+//
+// The pane scans the folder it starts in. Zellij normally starts new panes in
+// the focused pane's folder; its docs do not state this for Run, so it is
+// unverified. If it starts elsewhere, set NICEDAY_FOLDER or add `cwd "/path"`.
+// Neither binding deletes anything.
+keybinds {
+    normal {
+        bind "Alt y" {
+            Run "sh" "-c" "exec sh \"$HOME/.local/bin/niceday-hook\" scan" {
+                floating true
+                close_on_exit true
+                name "niceday scan"
+                width "90%"
+                height "80%"
+                x "5%"
+                y "10%"
+            }
+            SwitchToMode "Normal"
+        }
+        bind "Alt u" {
+            Run "sh" "-c" "exec sh \"$HOME/.local/bin/niceday-hook\" tow" {
+                floating true
+                close_on_exit true
+                name "niceday tow"
+                width "90%"
+                height "80%"
+                x "5%"
+                y "10%"
+            }
+            SwitchToMode "Normal"
+        }
+    }
+}

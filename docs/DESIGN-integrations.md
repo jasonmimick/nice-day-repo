@@ -1,7 +1,8 @@
 # Design: agent integrations
 
-Status: Core 1 (claims) and Core 2 (MCP server) are built. The adapters are a draft
-for review.
+Status: Core 1 (claims), Core 2 (MCP server), the Claude Code plugin, and the
+Herdr, Rex, tmux, Zellij and generic hook adapters (`integrations/`) are built. The
+other adapters are a draft for review.
 
 ## Problem
 
@@ -93,14 +94,21 @@ Other clients use the same command in their JSON config:
 
 ## Adapters
 
-| Product | What its docs offer | Our package | Confidence |
-|---|---|---|---|
-| Claude Code | Plugins with MCP servers, skills and hooks | Plugin: MCP server, `/niceday` skill, `SessionStart` claims, `SessionEnd` marks done | High |
-| Claude app view | MCP Apps: interactive HTML shown in the chat | Scan results with checkboxes, and a shareable receipt | Medium |
-| Herdr | `herdr-plugin.toml` with actions, panes and events; can run programs | Plugin: scan pane, tow action, claim on `worktree.created` | High |
-| Kiro and Kiro Crew | MCP servers, skills and hooks; Crew also has apps and scheduling | MCP server and skill first; a Crew app later | Medium |
-| Rex (Superlogical) | `rex` CLI, Lua actions and events, server API | Lua action that opens a scan; claims from program status events | Medium |
-| Datadog Studio | Early access, with no public extension docs | None yet | Low |
+Status: **built** (made and tested here), **unverified** (built to the product's
+docs, but some API details the docs do not show are guessed, and it has not run
+inside the product), **sketch** (design only).
+
+| Product | What its docs offer | Our package | Confidence | Status |
+|---|---|---|---|---|
+| Any harness | - | `integrations/hooks/niceday-hook`: claim on create, done instead of `rm -rf`, with owner checks | High | built |
+| Claude Code | Plugins with MCP servers, skills and hooks | Plugin: MCP server, `/niceday` skill, `SessionStart` claims, `SessionEnd` marks done | High | built |
+| Claude app view | MCP Apps: interactive HTML shown in the chat | Scan results with checkboxes, and a shareable receipt | Medium | sketch |
+| Herdr | `herdr-plugin.toml` with actions, panes and events; can run programs | `integrations/herdr`: scan and tow popups, claim on `worktree.created`/`worktree.opened`, done on `workspace.closed` | High | built, unverified (event field names) |
+| Kiro and Kiro Crew | MCP servers, skills and hooks; Crew also has apps and scheduling | MCP server and skill first; a Crew app later | Medium | sketch |
+| Rex (Superlogical) | `rex` CLI, Lua actions and events, server API | `integrations/rex`: scan and tow actions; a `rex do` watcher that claims on `working` program status and marks done on `block_closed` | Medium | built, unverified (`pwd` return, status `record` shape) |
+| tmux | `display-popup` key bindings | `integrations/tmux`: scan and tow popups in the pane's folder; no claims | High | built |
+| Zellij | `Run` key bindings with floating panes | `integrations/zellij`: scan and tow floating panes; no claims | Medium | built, unverified (default folder of `Run`) |
+| Datadog Studio | Early access, with no public extension docs | None yet | Low | none |
 
 Notes:
 
@@ -108,9 +116,25 @@ Notes:
   the `WorktreeCreate` hook: it takes over creating the worktree, and a failure there
   would block the user. A local server is listed in the directory as part of a plugin.
 - **Herdr:** use a plugin, not a mod, because mods cannot run programs. Adding the
-  `herdr-plugin` GitHub topic lists it in the marketplace.
-- **Rex:** its docs name no plugin system or marketplace, so this would be a config
-  snippet people copy.
+  `herdr-plugin` GitHub topic lists it in the marketplace (the index finds
+  manifests in subfolders, so `integrations/herdr` is enough). Hookable events
+  include `worktree.created`, `worktree.opened`, `worktree.removed` and
+  `workspace.closed`; the docs do not list the fields of their `worktree`
+  records, so the hook tries several names and checks the result with git.
+  Herdr's own "Delete worktree checkout" runs `git worktree remove` with no undo.
+- **Rex:** its docs name no plugin system or marketplace, so this is a config
+  snippet people copy. `rex.on` only works in a script started with `rex do`, not
+  in `init.lua`, so claims need a watcher left running.
+- **tmux, Zellij:** they do not know when agents start or finish, so they only get
+  scan and tow key bindings. Scripts that start agents use `niceday-hook`.
+- **Owner checks:** `niceday claim` replaces and `niceday done` marks any claim,
+  whoever made it. Adapters go through `niceday-hook`, which never replaces or marks
+  done another owner's claim, and with `--worktree` only claims linked worktrees
+  (a claim covers everything under its path). It always refuses `/`, `$HOME` and
+  above, and main checkouts. The check and the write are separate steps, so a
+  claim made between them can be replaced by the hook's claim or done record; an
+  atomic owner check inside `niceday claim` and `niceday done` would close that
+  gap.
 - **Datadog:** Studio says it works with Claude Code and Codex, so our plugin may work
   inside it. That is untested. Sending fleet metrics to Datadog is a separate and more
   certain way to reach its customers.
@@ -118,10 +142,10 @@ Notes:
 ## Order
 
 1. Claims and the MCP server (built)
-2. Claude Code plugin
-3. Herdr plugin
+2. Claude Code plugin (built)
+3. Herdr plugin (built; run it in a real Herdr and confirm event fields)
 4. Claude app view with the receipt
-5. Kiro, then Rex
+5. Kiro; Rex (built; confirm in a real Rex)
 6. Datadog metrics, once a team asks for them
 
 ## Testing
@@ -129,13 +153,17 @@ Notes:
 - Claims: expiry, renewal, and `done` on a worktree with uncommitted work
 - MCP: a scripted client that tries to tow a `review` item and a path outside the
   configured folders, both of which must be refused
-- Adapters: run against fixture repos only
+- Adapters: run against fixture repos only. `integrations/test/run.sh` does this
+  for the shell and Lua glue, with stand-ins for `herdr` and the rex API
 
 ## To verify before building
 
 - Does `SessionEnd` fire for `claude -p` runs? Factories depend on it.
 - Can a local stdio server supply an MCP App view in Claude Code or Claude Desktop?
-- Which Herdr events exist besides `worktree.created`?
+- Which Herdr events exist besides `worktree.created`? (Answered: see the Herdr
+  note. Still open: the field names in their `worktree` records.)
+- What does Rex's terminal `pwd` method return, and what is in a
+  `terminal.program_status_changed` `record`?
 - Can one plugin package serve both Claude Code and Kiro?
 
 ## Sources
@@ -145,5 +173,8 @@ Notes:
 - https://modelcontextprotocol.io/extensions/apps/overview.md
 - https://herdr.dev/llms.txt
 - https://kiro.dev/docs/crew/ and https://kiro.dev/docs/powers/create/
-- https://www.superlogical.com/rex/docs/
+- https://www.superlogical.com/rex/docs/ (customize/actions, automate/lua-events,
+  build/program-status, reference/lua, reference/events)
+- Herdr v0.9.5 docs: https://github.com/herdrdev/herdr/tree/v0.9.5/docs/next/website/src/content/docs
+- https://zellij.dev/documentation/keybindings-possible-actions.html
 - https://studio.datadoghq.com/download
