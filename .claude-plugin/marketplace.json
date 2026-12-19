@@ -1,0 +1,16 @@
+{
+  "name": "nice-day-repo",
+  "description": "Nice Day Repo: cleans up after coding agents",
+  "owner": {
+    "name": "Jason Mimick",
+    "url": "https://github.com/jasonmimick"
+  },
+  "plugins": [
+    {
+      "name": "niceday",
+      "source": "./plugins/niceday",
+      "description": "Find leftover agent worktrees, branches and temp folders, tow them to a reversible impound lot, and keep the worktree Claude is working in claimed.",
+      "category": "productivity"
+    }
+  ]
+}

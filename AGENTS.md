@@ -21,6 +21,14 @@ product integrations; claims and the MCP server are built, the adapters are not.
 - `node.go`, `server.go`, `tokens.go`, `dashboard.html`: fleet
 - `niceday_test.go`: tests against real git repos
 
+Outside `cmd/niceday/`:
+
+- `.claude-plugin/marketplace.json`: Claude Code marketplace `nice-day-repo`
+- `plugins/niceday/`: Claude Code plugin (skill, MCP server config, SessionStart,
+  CwdChanged and SessionEnd hooks in POSIX sh; shared logic in `scripts/lib.sh`).
+  Check with `claude plugin validate --strict .` and `sh -n` on every script. Hooks
+  must exit 0, print nothing, and never replace or mark done a claim by another owner
+
 ## Commands
 
 - `go test -race ./...`
