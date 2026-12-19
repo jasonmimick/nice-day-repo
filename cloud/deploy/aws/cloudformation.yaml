@@ -12,6 +12,8 @@ Metadata:
         Parameters: [AdminEmail, Size]
       - Label: { default: "Optional custom domain (leave empty for an HTTPS *.cloudfront.net address)" }
         Parameters: [DomainName, HostedZoneId]
+      - Label: { default: "Sign-in email (SMTP, e.g. Amazon SES). Without it, set up SSO right after /setup: magic links are not sent" }
+        Parameters: [SmtpHost, SmtpPort, SmtpFrom, SmtpUser, SmtpPassword]
       - Label: { default: Advanced }
         Parameters: [ImageTag, ImageRepository, DeletionProtection]
     ParameterLabels:
@@ -52,6 +54,31 @@ Parameters:
     Default: "true"
     AllowedValues: ["true", "false"]
     Description: RDS deletion protection. Set false (update stack) before deleting the stack. A final snapshot is kept either way.
+  SmtpHost:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$'
+    Description: Optional SMTP server for sign-in links, invites and owner break-glass links, e.g. email-smtp.us-east-1.amazonaws.com. TLS is required (465 implicit, other ports STARTTLS).
+  SmtpPort:
+    Type: Number
+    Default: 587
+    MinValue: 1
+    MaxValue: 65535
+    Description: SMTP port. 465 is implicit TLS; any other port must offer STARTTLS.
+  SmtpFrom:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    Description: Sender address (verified in SES if you use SES). Required with SmtpHost.
+  SmtpUser:
+    Type: String
+    Default: ""
+    Description: Optional SMTP user name (SES SMTP credentials).
+  SmtpPassword:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: SMTP password, stored in Secrets Manager (encrypted with the stack's KMS key). Required with SmtpUser.
 
 Mappings:
   SizeMap:
@@ -92,6 +119,20 @@ Mappings:
       Billing: billing
       Email: email
 
+Rules:
+  SmtpNeedsFrom:
+    RuleCondition: !Not [!Equals [!Ref SmtpHost, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref SmtpFrom, ""]]
+        AssertDescription: SmtpFrom is required when SmtpHost is set
+  SmtpUserNeedsPassword:
+    RuleCondition: !Not [!Equals [!Ref SmtpUser, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref SmtpPassword, ""]]
+        AssertDescription: SmtpPassword is required when SmtpUser is set
+      - Assert: !Not [!Equals [!Ref SmtpHost, ""]]
+        AssertDescription: SmtpHost is required when SmtpUser is set
+
 Conditions:
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
   NoDomain: !Equals [!Ref DomainName, ""]
@@ -100,6 +141,8 @@ Conditions:
   HasNat: !Not [!Equals [!Ref Size, small]]
   IsLarge: !Equals [!Ref Size, large]
   HasInsights: !Not [!Equals [!Ref Size, small]]
+  HasSmtp: !Not [!Equals [!Ref SmtpHost, ""]]
+  HasSmtpAuth: !And [!Condition HasSmtp, !Not [!Equals [!Ref SmtpUser, ""]]]
 
 Resources:
   # ---------------------------------------------------------------- keys
@@ -294,6 +337,16 @@ Resources:
       SecurityGroupEgress:
         - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: AWS APIs and image pulls }
         - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, CidrIp: 10.40.0.0/16, Description: Postgres }
+  AppToSmtp:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: HasSmtp
+    Properties:
+      GroupId: !Ref AppSg
+      IpProtocol: tcp
+      FromPort: !Ref SmtpPort
+      ToPort: !Ref SmtpPort
+      CidrIp: 0.0.0.0/0
+      Description: SMTP (sign-in mail)
   AppFromAlb:
     Type: AWS::EC2::SecurityGroupIngress
     Properties:
@@ -386,11 +439,20 @@ Resources:
   SetupToken:
     Type: AWS::SecretsManager::Secret
     Properties:
-      Description: !Sub First-run setup token for the Nice Day Cloud console (${AWS::StackName}). Rotate to re-open /setup.
+      Description: !Sub First-run setup token for the Nice Day Cloud console (${AWS::StackName}). /setup works once; rotating this does not re-open it.
       KmsKeyId: !Ref CellKey
       GenerateSecretString:
         PasswordLength: 48
         ExcludePunctuation: true
+  SmtpSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: HasSmtpAuth
+    Metadata:
+      cfn-lint: { config: { ignore_checks: [W1030] } } # the SmtpUserNeedsPassword rule makes it non-empty
+    Properties:
+      Description: !Sub SMTP password for sign-in mail (${AWS::StackName})
+      KmsKeyId: !Ref CellKey
+      SecretString: !Ref SmtpPassword
   PathKey:
     Type: AWS::SecretsManager::Secret
     DeletionPolicy: Retain
@@ -560,7 +622,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: [!Ref ApiUrl, !Ref SetupToken, !Ref PathKey]
+                Resource: [!Ref ApiUrl, !Ref SetupToken, !Ref PathKey, !If [HasSmtpAuth, !Ref SmtpSecret, !Ref AWS::NoValue]]
               - Effect: Allow
                 Action: [kms:GenerateDataKey, kms:Decrypt]
                 Resource: !GetAtt CellKey.Arn
@@ -724,6 +786,10 @@ Resources:
             - { Name: NICEDAY_QUEUE_PREFIX, Value: !Sub "${AWS::StackName}-" }
             - { Name: NICEDAY_ADMIN_EMAIL, Value: !Ref AdminEmail }
             - { Name: NICEDAY_CLIENT_IP_HEADER, Value: !If [HasDomain, X-Forwarded-For, X-Niceday-Viewer-Ip] }
+            - !If [HasSmtp, { Name: NICEDAY_SMTP_ADDR, Value: !Sub "${SmtpHost}:${SmtpPort}" }, !Ref AWS::NoValue]
+            - !If [HasSmtp, { Name: NICEDAY_SMTP_FROM, Value: !Ref SmtpFrom }, !Ref AWS::NoValue]
+            - !If [HasSmtpAuth, { Name: NICEDAY_SMTP_USER, Value: !Ref SmtpUser }, !Ref AWS::NoValue]
+            - !If [HasSmtpAuth, { Name: NICEDAY_SMTP_PASSWORD_SECRET, Value: !Ref SmtpSecret }, !Ref AWS::NoValue]
             - Name: NICEDAY_PUBLIC_URL
               Value: !If [HasDomain, !Sub "https://${DomainName}", !Sub "https://${Distribution.DomainName}"]
             - Name: NICEDAY_INGEST_URL

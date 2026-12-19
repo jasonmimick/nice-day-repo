@@ -62,6 +62,8 @@ func newMailer(ctx context.Context, c config, p cloud.Provider, log *slog.Logger
 	}
 	if c.hosted() {
 		log.Warn("no mailer configured (NICEDAY_SMTP_ADDR or NICEDAY_MAIL_FILE): sign-in and signup links are not sent")
+	} else {
+		log.Warn("no mailer configured (NICEDAY_SMTP_ADDR): after /setup, sign-in needs SSO; magic links, invites and break-glass links are not sent")
 	}
 	return dropMailer{log: log}, nil
 }
@@ -115,7 +117,7 @@ func (s *smtpMailer) Send(ctx context.Context, m identity.Message) error {
 		conn, err = d.DialContext(ctx, "tcp", s.addr)
 	}
 	if err != nil {
-		return fmt.Errorf("smtp: connect %s: %w", s.addr, errors.Unwrap(err))
+		return fmt.Errorf("smtp: connect %s: %w", s.addr, unwrapOr(err))
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(dl)
@@ -174,11 +176,20 @@ func (f *fileMailer) Send(_ context.Context, m identity.Message) error {
 	defer f.mu.Unlock()
 	fh, err := os.OpenFile(f.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
-		return fmt.Errorf("mail file: %w", errors.Unwrap(err))
+		return fmt.Errorf("mail file: %w", unwrapOr(err))
 	}
 	defer fh.Close()
 	msg = append(bytes.ReplaceAll(msg, []byte("\r\n"), []byte("\n")), "\n.\n"...)
 	_, err = fh.Write(msg)
+	return err
+}
+
+// unwrapOr drops the outer layer of err (an *OpError or *PathError that
+// repeats the address or path) but never returns nil.
+func unwrapOr(err error) error {
+	if u := errors.Unwrap(err); u != nil {
+		return u
+	}
 	return err
 }
 

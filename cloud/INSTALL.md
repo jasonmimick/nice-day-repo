@@ -4,6 +4,11 @@ Run your own fleet console for `niceday` nodes. Every path runs the same contain
 image (`ghcr.io/jasonmimick/niceday-cloud`, linux/amd64 and linux/arm64) in your
 account and region. The one-click paths need only a browser.
 
+> **Before the first release.** The image is published and the buttons appear in
+> the README with the first `cloud-v*` tag. Until then only "Try it locally" from a
+> clone (`--build`) works, and none of the cloud paths has been deployed to a real
+> account yet; see [docs/STATUS.md](docs/STATUS.md).
+
 | Path | You need | Time | Rough cost / month (small / medium / large) |
 |---|---|---|---|
 | [Try it locally](#try-it-locally-docker-compose) | Docker with Compose v2 | 5 min | free |
@@ -54,7 +59,12 @@ From a clone, build the image yourself: `cd cloud && docker compose -f deploy/co
    (quick-create accepts only S3 URLs; the `cloud-release` workflow uploads it on
    each `cloud-v*` tag and prints the button URL in its summary). Pick the region
    in the console's top bar first.
-2. Fill in **AdminEmail** and pick **Size**. Leave **DomainName** empty to get an
+2. Fill in **AdminEmail** and pick **Size**. Fill in **Sign-in email** too
+   (for Amazon SES: `email-smtp.<region>.amazonaws.com`, port 587, a verified
+   sender, and SES SMTP credentials) unless you will set up SSO right after
+   setup: without a mailer, nobody gets a sign-in link, so when the owner's first
+   session ends (12 hours idle, 7 days at most) the console cannot be entered
+   except through SSO. Leave **DomainName** empty to get an
    HTTPS `https://<id>.cloudfront.net` address, or enter your domain:
    - with **HostedZoneId** (Route 53), DNS and the certificate are done for you;
    - without it, the stack waits on the certificate: add the two validation CNAMEs
@@ -107,7 +117,9 @@ their retention date).
    scheduler trigger. 15-20 minutes on first run, mostly Cloud SQL.
 3. It prints the console URL. Get the token with
    `gcloud secrets versions access latest --secret niceday-setup-token`, open
-   `<console URL>/setup` and paste it.
+   `<console URL>/setup` and paste it. This path has no SMTP input yet: set up
+   SSO (Settings > SSO) before the first session ends, or add the `NICEDAY_SMTP_*`
+   variables to the `api` service by hand ([docs/CLOUD.md](docs/CLOUD.md)).
 
 Re-running is safe: it creates what is missing and keeps passwords. Upgrade with
 `./deploy.sh ... --image-tag <version>`. Remove: delete the project, or the
@@ -125,7 +137,9 @@ resources named `niceday-*` (turn off Cloud SQL deletion protection first).
    and **Size**; **Review + create**, then **Create**. 15-25 minutes.
 3. Open the deployment's **Outputs**. Run `setupTokenCommand` in Cloud Shell (or
    open `setupTokenSecret`; the deploying user is granted read access to that one
-   secret), then open `consoleUrl/setup` and paste the token.
+   secret), then open `consoleUrl/setup` and paste the token. As on Google Cloud,
+   there is no SMTP input yet: set up SSO right after setup, or add the
+   `NICEDAY_SMTP_*` variables to the `api` container app.
 
 What it creates: a VNet, Container Apps (`api`, `ingest` with HTTPS ingress,
 `worker`), Container Apps jobs (`migrate`, run once during the deployment by a
@@ -146,7 +160,8 @@ block deleting the storage account until their retention ends.
 
 For teams that manage infrastructure as code. Each folder creates the same
 resources as its one-click template and has the same inputs (`admin_email`,
-`size`, `image_tag`; AWS also `domain_name`, `hosted_zone_id`).
+`size`, `image_tag`; AWS also `domain_name`, `hosted_zone_id`), except the
+CloudFormation template's optional SMTP inputs, which Terraform does not have yet.
 
 | Folder | Extra needs | Notes |
 |---|---|---|

@@ -76,7 +76,7 @@ steps are in [INSTALL.md](../INSTALL.md).
 | Cloud Run pulls from Artifact Registry (and Docker Hub), not from ghcr.io directly | `deploy.sh` creates an Artifact Registry remote repository with ghcr.io as upstream (verify in build; fallback: mirror to Docker Hub) |
 | Nodes send bearer tokens; TLS is mandatory | AWS without a domain: CloudFront gives `https://<id>.cloudfront.net` and reaches an **internal** ALB through a CloudFront VPC origin, so tokens never cross the internet in plain HTTP between CloudFront and the ALB (D-25; a public HTTP ALB origin is not acceptable). Cloud Run and Container Apps give HTTPS hostnames by default. Compose binds to localhost unless `NICEDAY_TLS_CERT`/`KEY` are set |
 | CloudFront must pass `Authorization` and must not cache | Behaviors use the managed `CachingDisabled` cache policy and `AllViewerExceptHostHeader` origin request policy, all methods allowed; the M2 test checks that `GET /v1/policy` with a node token returns 200 through CloudFront |
-| A WAF web ACL for CloudFront can only be created in us-east-1 | The quick-create stack can run in any region, so the template attaches a regional WAF web ACL to the internal ALB, and its rate-based rules key on `X-Forwarded-For` (forwarded IP config), not the source IP, which is CloudFront's |
+| A WAF web ACL for CloudFront can only be created in us-east-1 | The quick-create stack can run in any region, so the template attaches a regional WAF web ACL to the ALB. Without a domain its rate-based rules key on `X-Niceday-Viewer-Ip` (forwarded IP config), which a CloudFront viewer-request function sets from the viewer address, overwriting any client value; the source IP would be CloudFront's. With a domain (no CloudFront) they key on the source IP |
 | ACM DNS validation without `HostedZoneId` blocks the stack until the user adds the CNAME | INSTALL.md says so; the stack shows the record in its events |
 | One-off migrate before services start | A Lambda-backed custom resource with inline code (`ZipFile`, no S3 asset) runs the ECS migrate task and waits for it |
 | Cloud Run worker polls the outbox | Worker service: min instances 1 and CPU always allocated (instance-based billing), or it is throttled between requests. Migrate and retention are Cloud Run jobs. Cloud SQL through the Cloud SQL connector (unix socket) |
@@ -93,17 +93,20 @@ Minimal on purpose; everything else has a default.
 | `HostedZoneId` | empty | Optional Route 53 zone for `DomainName` |
 | `Size` | `small` | `small` / `medium` / `large`, see below |
 | `ImageTag` | the template's release version | Pin or upgrade the image |
+| `SmtpHost`, `SmtpPort`, `SmtpFrom`, `SmtpUser`, `SmtpPassword` | empty, 587 | Optional sign-in mail (e.g. Amazon SES SMTP). The password goes to Secrets Manager; the tasks get an egress rule for the port. Without them no magic link is sent, so set up SSO right after `/setup` |
 
 The release bucket holding templates must allow public `GetObject` on the template
 path only (no listing); quick-create works from any region with one bucket.
 
 | Size | Nodes (guide) | ECS tasks (api / ingest / worker) | RDS | NAT | Rough cost / month (us-east-1, verify with the AWS calculator) |
 |---|---|---|---|---|---|
-| small | up to 200 | 1 / 1 / 1, 0.25 vCPU, 0.5 GB, public subnets with SG-only access (no NAT) | `db.t4g.micro`, single-AZ, 20 GB | none | ~$60-90 |
-| medium | up to 2,000 | 2 / 2 / 1, 0.5 vCPU, 1 GB | `db.t4g.medium`, Multi-AZ, 50 GB | 1 | ~$250-350 |
-| large | up to 20,000 | 3 / 3 / 2, 1 vCPU, 2 GB | `db.r7g.large`, Multi-AZ, 100 GB, RDS Proxy | 1 per AZ | ~$800-1,100 |
+| small | up to 200 | 1 / 1 / 1, 0.25 vCPU, 0.5 GB, public subnets with SG-only access (no NAT) | `db.t4g.micro`, single-AZ, 20 GB | none | ~$75-95 |
+| medium | up to 2,000 | 2 / 2 / 1, 0.5 vCPU, 1 GB | `db.t4g.medium`, Multi-AZ, 50 GB | 1 | ~$250-320 |
+| large | up to 20,000 | 3 / 3 / 2, 1 vCPU, 2 GB | `db.r7g.large`, Multi-AZ, 100 GB (no RDS Proxy yet) | 1 per AZ | ~$750-950 |
 
-The template creates: VPC (2 AZs small, 3 otherwise), ALB (internal behind a
+Costs are the itemized estimates in [INSTALL.md](../INSTALL.md#costs).
+
+The template creates: VPC (2 AZs), ALB (internal behind a
 CloudFront VPC origin when `DomainName` is empty; internet-facing with ACM when set),
 optional CloudFront, regional WAF on the ALB (managed core rules + rate limit), ECS cluster and 3 services, a one-off migrate
 task run by a custom resource before services start, RDS (encrypted with a new KMS
@@ -120,11 +123,18 @@ Outputs: `ConsoleURL`, `IngestURL` (same host as the console, path `/v1/*`, when
 2. The owner account is created for `AdminEmail` (`NICEDAY_ADMIN_EMAIL`) and signed
    in. Setup runs once (`409` afterwards). Then set up sign-in for everyone else:
    an OIDC or SAML provider (Settings > SSO), or SMTP for magic links
-   (`NICEDAY_SMTP_*`). There is no password to forget.
+   (`NICEDAY_SMTP_*`; the AWS template's `Smtp*` parameters). There is no password
+   to forget, and no other way back in: with neither SSO nor mail, the owner is
+   locked out when the setup session ends (12 h idle, 7 days absolute), and
+   `/setup` does not run again.
 3. Break glass: owners can always get a magic link, even when SSO is enforced
    (session `via=break_glass`, audited `auth.break_glass`); this needs working mail.
 
 ## AWS (hosted SaaS reference)
+
+This section is the target design for our hosted cells. The self-managed
+CloudFormation template above is deliberately smaller (2 AZs, no RDS Proxy, no
+interface VPC endpoints, public image instead of ECR); see its own tables.
 
 ### Compute: ECS on Fargate
 

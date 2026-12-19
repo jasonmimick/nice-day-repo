@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,7 +27,16 @@ func TestSPA(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "favicon.svg"), []byte("<svg/>"), 0o644)
 	os.WriteFile(filepath.Join(dir, "assets", "app-abc.js"), []byte("js"), 0o644)
 	os.WriteFile(filepath.Join(dir, ".env"), []byte("x"), 0o644)
-	h := securityHeaders(spa(dir))
+	mux := http.NewServeMux()
+	ok := func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "routed") }
+	mux.HandleFunc("GET /api/v1/orgs/{org}/fleets", ok)
+	mux.HandleFunc("POST /api/v1/orgs/{org}/fleets", ok)
+	mux.HandleFunc("PUT /v1/policy", ok)
+	mux.HandleFunc("/scim/v2/", ok)
+	mux.Handle("/", spa(dir, mux))
+	h := securityHeaders(mux)
+	// raw: spa alone, for paths ServeMux would first redirect to a clean form.
+	raw := securityHeaders(spa(dir, mux))
 	for _, c := range []struct {
 		method, path string
 		code         int
@@ -46,13 +57,27 @@ func TestSPA(t *testing.T) {
 		{"GET", "/auth/nope", 404, "not_found", ""},
 		{"GET", "/scim/v2", 404, "not_found", ""},
 		{"POST", "/fleets", 405, "method not allowed", ""},
+		// The catch-all never shadows a route, and a wrong method on one is
+		// 405 (not 404, and never the console).
+		{"GET", "/api/v1/orgs/o/fleets", 200, "routed", ""},
+		{"DELETE", "/api/v1/orgs/o/fleets", 405, "method_not_allowed", ""},
+		{"GET", "/v1/policy", 405, "method_not_allowed", ""},
+		{"POST", "/scim/v2/Users", 200, "routed", ""},
+		{"POST", "/api/v1/nope", 404, "not_found", ""},
 	} {
 		req := httptest.NewRequest(c.method, "http://x"+c.path, nil)
 		req.URL.Path = c.path
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
+		if strings.Contains(c.path, "..") || c.path == "/scim/v2" {
+			raw.ServeHTTP(rec, req)
+		} else {
+			h.ServeHTTP(rec, req)
+		}
 		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.body) || rec.Header().Get("Cache-Control") != c.cache {
 			t.Errorf("%s %s: %d %q cache %q", c.method, c.path, rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
+		}
+		if rec.Code == 405 && strings.HasPrefix(c.path, "/api/") && rec.Header().Get("Allow") != "GET, HEAD, POST" {
+			t.Errorf("%s %s: Allow %q", c.method, c.path, rec.Header().Get("Allow"))
 		}
 		if rec.Header().Get("Content-Security-Policy") != consoleCSP || rec.Header().Get("Referrer-Policy") != "same-origin" ||
 			rec.Header().Get("Strict-Transport-Security") != "max-age=63072000; includeSubDomains" ||
@@ -160,5 +185,67 @@ func TestPublicURL(t *testing.T) {
 		if (err == nil) != ok {
 			t.Errorf("%q: %v", in, err)
 		}
+	}
+}
+
+// A server without STARTTLS gets no message (it would carry a live sign-in
+// link in plaintext), unless it is on loopback.
+func TestSMTPRequiresSTARTTLS(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	got := make(chan string, 4)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				io.WriteString(c, "220 test ESMTP\r\n")
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					cmd := strings.ToUpper(strings.TrimSpace(line))
+					switch {
+					case strings.HasPrefix(cmd, "EHLO"):
+						io.WriteString(c, "250-test\r\n250 8BITMIME\r\n")
+					case strings.HasPrefix(cmd, "DATA"):
+						got <- "DATA"
+						io.WriteString(c, "354 go\r\n")
+					case cmd == ".":
+						io.WriteString(c, "250 ok\r\n")
+					case strings.HasPrefix(cmd, "QUIT"):
+						io.WriteString(c, "221 bye\r\n")
+						return
+					case strings.HasPrefix(cmd, "MAIL"), strings.HasPrefix(cmd, "RCPT"):
+						io.WriteString(c, "250 ok\r\n")
+					}
+				}
+			}(c)
+		}
+	}()
+	msg := identity.Message{To: "a@example.com", Subject: "Sign in", Body: "https://app.example.com/auth/magic/x\n"}
+	remote := &smtpMailer{addr: l.Addr().String(), host: "mail.example.com", from: "n@example.com"}
+	if err := remote.Send(context.Background(), msg); err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+		t.Fatalf("plaintext to a remote host: %v", err)
+	}
+	select {
+	case <-got:
+		t.Fatal("message sent without TLS")
+	default:
+	}
+	local := &smtpMailer{addr: l.Addr().String(), host: "127.0.0.1", from: "n@example.com"}
+	if err := local.Send(context.Background(), msg); err != nil {
+		t.Fatalf("loopback relay: %v", err)
+	}
+	if <-got != "DATA" {
+		t.Fatal("loopback message not sent")
 	}
 }

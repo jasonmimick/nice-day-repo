@@ -41,13 +41,24 @@ var notConsole = []string{"/api/", "/auth/", "/scim/", "/webhooks/", "/marketpla
 // spa serves the console build in dir (C-1): files as they are, index.html for
 // any other path (client routes such as /login and GET /setup), 404 for a
 // missing /assets/* file and for API prefixes nobody routed.
-func spa(dir string) http.Handler {
+//
+// spa is mounted on "/" for every method, so ServeMux sends it requests whose
+// path matches a route but whose method does not (it answers 405 itself only
+// when no pattern matches at all). mux, when set, is probed for that case so
+// API prefixes still answer 405 with an Allow header, as without --web-dir.
+func spa(dir string, mux *http.ServeMux) http.Handler {
 	index := filepath.Join(dir, "index.html")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := path.Clean("/" + r.URL.Path)
 		for _, pre := range notConsole {
 			if strings.HasPrefix(p+"/", pre) {
 				w.Header().Set("Content-Type", "application/json")
+				if allow := allowedMethods(mux, r); len(allow) > 0 {
+					w.Header().Set("Allow", strings.Join(allow, ", "))
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					io.WriteString(w, `{"error":"method_not_allowed"}`+"\n")
+					return
+				}
 				w.WriteHeader(http.StatusNotFound)
 				io.WriteString(w, `{"error":"not_found"}`+"\n")
 				return
@@ -90,6 +101,29 @@ func spa(dir string) http.Handler {
 			w.Write(b)
 		}
 	})
+}
+
+// allowedMethods lists the methods some route other than the catch-all "/"
+// accepts for r's path.
+func allowedMethods(mux *http.ServeMux, r *http.Request) []string {
+	if mux == nil {
+		return nil
+	}
+	if _, pat := mux.Handler(r); pat != "/" {
+		return nil // not a method mismatch (e.g. ServeMux's trailing-slash redirect)
+	}
+	var out []string
+	for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if m == r.Method {
+			continue
+		}
+		r2 := r.Clone(r.Context())
+		r2.Method = m
+		if _, pat := mux.Handler(r2); pat != "" && pat != "/" {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // clientIP replaces RemoteAddr with the right-most address in header (the hop

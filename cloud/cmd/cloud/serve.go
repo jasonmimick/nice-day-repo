@@ -84,8 +84,9 @@ func apiRoutes(mux *http.ServeMux, d deps, c config) {
 	a.Routes(mux, d.ident.Middleware())
 	if c.WebDir != "" {
 		// "/" (every method) rather than "GET /": a method-specific catch-all
-		// conflicts with identity's method-less "/scim/v2/" in ServeMux.
-		mux.Handle("/", spa(c.WebDir))
+		// conflicts with identity's method-less "/scim/v2/" in ServeMux. spa
+		// probes mux so a wrong method on an API route is still 405.
+		mux.Handle("/", spa(c.WebDir, mux))
 	}
 }
 
