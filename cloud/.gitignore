@@ -1,0 +1,24 @@
+/bin/
+*.test
+*.out
+coverage.*
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.example.tfvars
+crash.log
+.terraform.lock.hcl.bak
+# Web
+web/node_modules/
+web/dist/
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

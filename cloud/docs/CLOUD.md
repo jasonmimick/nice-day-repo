@@ -1,0 +1,164 @@
+# Cloud deployment
+
+One container image, three roles, one Postgres. AWS is the reference platform; GCP
+and Azure run the same image against the same schema through the cloud interfaces
+in `internal/cloud`.
+
+## Runtime shape
+
+| Role | Command | Exposed | Scales on |
+|---|---|---|---|
+| api | `cloud api` | `app.<cell>.niceday.cloud`: console static files, `/api/v1`, `/auth/*`, `/scim/v2/*`, `/webhooks/*` | CPU, request count |
+| ingest | `cloud ingest` | `ingest.<cell>.niceday.cloud`: `/v1/*`, `/healthz` | request count (nodes report every ~15 min; 10,000 nodes is ~11 req/s) |
+| worker | `cloud worker` | nothing | outbox depth |
+| migrate | `cloud migrate up` | one-off task before each deploy | - |
+
+Config is environment variables naming resources (DB secret name, KMS key id, bucket
+name), never secret values. Terraform outputs feed them.
+
+## Easy install (self-managed)
+
+Rule: a first install needs a browser or one command, never Terraform. Terraform is
+the alternative for teams that want it, and what we use for the hosted SaaS. User
+steps are in [INSTALL.md](../INSTALL.md).
+
+| Target | Primary path (no local tools) | Artifact | Alternative |
+|---|---|---|---|
+| Laptop / any VM | `docker compose up` (app + Postgres) | `deploy/compose/compose.yaml` | - |
+| AWS | "Launch Stack" CloudFormation quick-create link | `deploy/aws/cloudformation.yaml` | `infra/aws` Terraform |
+| GCP | "Open in Cloud Shell" button running `deploy/gcp/deploy.sh` (`gcloud` is preinstalled there) | `deploy/gcp/deploy.sh`, `deploy/gcp/TUTORIAL.md` | `infra/gcp` Terraform |
+| Azure | "Deploy to Azure" button | `deploy/azure/main.bicep` compiled to `deploy/azure/azuredeploy.json` | `infra/azure` Terraform |
+| Image | everything above pulls one image | `ghcr.io/jasonmimick/niceday-cloud:<version>` (multi-arch), mirrored to `public.ecr.aws` | - |
+
+### Quick-create facts that constrain the artifacts
+
+| Fact | Consequence |
+|---|---|
+| CloudFormation quick-create (`.../cloudformation/home#/stacks/quickcreate?templateURL=...&stackName=...&param_X=...`) only accepts a `templateURL` in Amazon S3; a raw GitHub URL is rejected | Release CI uploads the template to a public-read S3 bucket per version (`https://<release-bucket>.s3.amazonaws.com/niceday-cloud/<version>/cloudformation.yaml`) and the README button points there. Bucket name is a CI variable, not in the repo |
+| Templates over 51,200 bytes must come from S3 anyway; nested stacks need S3 too | One self-contained template; no nested stacks |
+| "Deploy to Azure" (`https://portal.azure.com/#create/Microsoft.Template/uri/<url-encoded URL>`) needs ARM JSON at a public URL; raw GitHub URLs work | Commit compiled `azuredeploy.json` next to `main.bicep`; CI fails if they differ |
+| Cloud Run pulls from Artifact Registry (and Docker Hub), not from ghcr.io directly | `deploy.sh` creates an Artifact Registry remote repository with ghcr.io as upstream (verify in build; fallback: mirror to Docker Hub) |
+| Nodes send bearer tokens; TLS is mandatory | AWS without a domain: CloudFront in front of the ALB gives `https://<id>.cloudfront.net` (D-24). Cloud Run and Container Apps give HTTPS hostnames by default. Compose binds to localhost unless `NICEDAY_TLS_CERT`/`KEY` are set |
+
+### AWS CloudFormation template parameters
+
+Minimal on purpose; everything else has a default.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `AdminEmail` | required | Owner account created at first setup |
+| `DomainName` | empty | Empty: CloudFront hostname. Set: ACM certificate (DNS validation) on the ALB; if `HostedZoneId` is also set, records are created |
+| `HostedZoneId` | empty | Optional Route 53 zone for `DomainName` |
+| `Size` | `small` | `small` / `medium` / `large`, see below |
+| `ImageTag` | the template's release version | Pin or upgrade the image |
+
+| Size | Nodes (guide) | ECS tasks (api / ingest / worker) | RDS | NAT | Rough cost / month (us-east-1, verify with the AWS calculator) |
+|---|---|---|---|---|---|
+| small | up to 200 | 1 / 1 / 1, 0.25 vCPU, 0.5 GB, public subnets with SG-only access (no NAT) | `db.t4g.micro`, single-AZ, 20 GB | none | ~$60-90 |
+| medium | up to 2,000 | 2 / 2 / 1, 0.5 vCPU, 1 GB | `db.t4g.medium`, Multi-AZ, 50 GB | 1 | ~$250-350 |
+| large | up to 20,000 | 3 / 3 / 2, 1 vCPU, 2 GB | `db.r7g.large`, Multi-AZ, 100 GB, RDS Proxy | 1 per AZ | ~$800-1,100 |
+
+The template creates: VPC (2 AZs small, 3 otherwise), ALB, optional CloudFront, WAF
+(managed core rules + rate limit), ECS cluster and 3 services, a one-off migrate
+task run by a custom resource before services start, RDS (encrypted with a new KMS
+key), Secrets Manager secrets (DB credentials, setup token), S3 audit bucket
+(Object Lock), CloudWatch log groups and basic alarms, least-privilege task roles.
+
+Outputs: `ConsoleURL`, `IngestURL` (same host as the console, path `/v1/*`, when `DomainName` is empty; otherwise `ingest.<DomainName>`; nodes use it as
+`--server`), `SetupTokenSecret` (a console link to the secret, never the value).
+
+### First-run setup (all paths)
+
+1. Open `ConsoleURL/setup`; paste the setup token from the secret manager (compose:
+   printed once in the logs).
+2. The owner account is created for `AdminEmail`. Choose how people sign in: an OIDC
+   or SAML provider, or SMTP settings for magic links. Setup cannot finish without
+   one, so there is no password to forget.
+3. Break glass: rotate the setup-token secret and open `/setup` again (audited).
+
+## AWS (hosted SaaS reference)
+
+### Compute: ECS on Fargate
+
+| Option | For | Against |
+|---|---|---|
+| **ECS Fargate (chosen)** | No nodes to patch, per-task IAM roles, native ALB/CloudWatch/Secrets Manager integration, small Terraform, cheap at our size (3 small services per cell) | Less portable config than Kubernetes; no Helm chart for customers |
+| EKS | Kubernetes portability, Helm for self-hosting customers | Control plane cost per cluster per cell, node/add-on upgrades, IRSA and ingress controllers to run, more for a small team to get wrong |
+| Lambda | Zero idle cost | 4 MiB reports and long DB transactions fit badly; cold starts on auth paths; diverges from GCP/Azure container path |
+
+Revisit EKS when a customer needs a self-managed (BYOC) deployment; the image does not
+change.
+
+### Services per cell
+
+| Need | Service | Settings |
+|---|---|---|
+| Network | VPC, 3 AZs, public subnets (ALB only), private subnets (tasks), isolated subnets (RDS) | NAT gateway per AZ; VPC endpoints for S3, Secrets Manager, KMS, ECR, CloudWatch Logs, SQS, STS |
+| Edge | ALB (one per cell, host-based rules for app and ingest), ACM certificates, AWS WAF | WAF: AWS managed core + known-bad-inputs + IP reputation; rate-based rule 2,000 req/5 min per IP on app, 600 on ingest; body-size rule |
+| Compute | ECS cluster, 3 services, Fargate, ARM64 | api 2-10 tasks, ingest 2-10, worker 1-4; min 2 across AZs for api/ingest |
+| Images | ECR, scan on push, immutable tags | Deployed by digest |
+| Database | RDS for PostgreSQL 16, Multi-AZ DB instance | `db.r7g.large` to start, gp3, KMS CMK, PITR 35 days, Performance Insights, `rds.force_ssl=1`, IAM auth for humans (break-glass only), deletion protection |
+| Pooling | RDS Proxy | Fargate task churn; IAM auth from tasks |
+| Keys | KMS CMK per cell (`alias/niceday-<cell>`), rotation on | DB, S3, SQS, logs, secret-column envelope keys |
+| Secrets | Secrets Manager | DB master (RDS-managed rotation), Stripe, email provider, our own OIDC apps, webhook signing key |
+| Queue | SQS standard + DLQ | outbox fan-out: `audit-export`, `siem`, `billing`, `email` |
+| Audit archive | S3 bucket, Object Lock compliance mode, SSE-KMS, versioning, no public access | Retention = longest plan retention (7 years) on objects |
+| Customer exports | Cross-account `sts:AssumeRole` into a customer role with an external ID per org | Worker role only |
+| Observability | CloudWatch Logs (30 days, KMS), metrics, alarms; OpenTelemetry to X-Ray | Alarms: 5xx rate, p99 latency, outbox age, DLQ depth, RDS CPU/storage/replica lag, WAF blocks |
+| Account security | CloudTrail org trail, GuardDuty, Security Hub, AWS Config | Separate accounts: `prod-us`, `prod-eu`, `staging`, `shared` (ECR, DNS) via AWS Organizations |
+| DNS | Route 53 | `*.us.niceday.cloud`, `*.eu.niceday.cloud` |
+
+### Multi-region
+
+| Topic | Design |
+|---|---|
+| Model | One independent cell per jurisdiction. No cross-cell DB replication |
+| DR inside a jurisdiction | Cross-region read replica (us-east-1 -> us-west-2, eu-central-1 -> eu-west-1), automated backup copy; Terraform can stand up the full cell in the DR region |
+| Targets | RPO <= 5 min (replica lag), RTO <= 1 h (promote replica, apply cell module, flip DNS) |
+| Tested | Quarterly restore + annual regional failover game day |
+| Adding a region | New cell from the same module; new hostnames; no code change |
+
+### AWS Marketplace path
+
+| Step | Work |
+|---|---|
+| 1 | Register as seller; tax and bank details (company task) |
+| 2 | SaaS listing, pricing model "SaaS subscription" (metered, dimension `active_node`) and later "SaaS contract" for annual Enterprise |
+| 3 | Fulfillment URL `https://niceday.cloud/marketplace/aws` -> `ResolveCustomer` -> region picker -> org created in the chosen cell, linked to the Marketplace customer id |
+| 4 | Subscribe to the listing's SNS topic for `subscribe-success`, `unsubscribe-pending`, `unsubscribe-success`, `entitlement-updated` |
+| 5 | `billing/awsmarketplace` provider calls `BatchMeterUsage` hourly with the change in active nodes (idempotent per hour) |
+| 6 | AWS review: listing, architecture questionnaire, test buyer flow |
+| Later | GCP Marketplace (SaaS, Pub/Sub entitlement + Service Control usage), Azure Marketplace (SaaS fulfillment API v2 + metering API) as more `billing.Provider` implementations |
+
+## Portability: GCP and Azure
+
+Same image, same migrations, same env variable names.
+
+| Need | AWS | GCP | Azure |
+|---|---|---|---|
+| Containers | ECS Fargate | Cloud Run (api, ingest), Cloud Run with min instances or Cloud Run jobs (worker) | Container Apps (api, ingest, worker) |
+| Postgres 16 | RDS Multi-AZ | Cloud SQL for PostgreSQL, HA (regional) | Azure Database for PostgreSQL Flexible Server, zone-redundant HA |
+| Edge + TLS | ALB + ACM + WAF | External HTTPS LB + Google-managed certs + Cloud Armor | Front Door + managed certs + WAF policy |
+| Keys | KMS | Cloud KMS | Key Vault keys |
+| Secrets | Secrets Manager | Secret Manager | Key Vault secrets |
+| Queue | SQS | Pub/Sub | Service Bus queues |
+| Objects + WORM | S3 + Object Lock | GCS + bucket retention policy (locked) | Blob Storage + immutability policy |
+| Identity for tasks | ECS task role | Service account per Cloud Run service | User-assigned managed identity |
+| Customer export auth | AssumeRole + external ID | Customer grants our service account `roles/storage.objectCreator` | Customer grants our managed identity "Storage Blob Data Contributor" |
+| Logs/metrics | CloudWatch | Cloud Logging/Monitoring | Azure Monitor / Log Analytics |
+| Terraform | `infra/aws` | `infra/gcp` | `infra/azure` |
+
+## Cloud abstraction boundary
+
+Only `internal/cloud/{aws,gcp,azure,local}` import cloud SDKs. Everything else
+depends on the interfaces in `internal/cloud`:
+
+| Interface | Methods | AWS | GCP | Azure | local (dev/tests) |
+|---|---|---|---|---|---|
+| `ObjectStore` | `Put(ctx, key, body, PutOptions)`, `Get`, `List(prefix)` | S3 (optionally via assumed role) | GCS | Blob | filesystem dir |
+| `Secrets` | `Get(ctx, name) ([]byte, error)` | Secrets Manager | Secret Manager | Key Vault secrets | env/files |
+| `KMS` | `Encrypt(ctx, plaintext, aad)`, `Decrypt(ctx, ciphertext, aad)` (envelope: data key wrapped by the cell key) | KMS `GenerateDataKey` | Cloud KMS | Key Vault keys wrap/unwrap | AES-GCM with a fixed dev key |
+| `Queue` | `Send(ctx, topic, msg)`, `Receive(ctx, topic, max) ([]Message)`, `Ack` | SQS | Pub/Sub | Service Bus | Postgres table |
+
+`cloud.Provider` bundles the four and is chosen by `NICEDAY_CLOUD=aws|gcp|azure|local`
+at start. Postgres is not abstracted: it is the same engine everywhere.

@@ -1,0 +1,868 @@
+openapi: 3.1.0
+info:
+  title: Nice Day Cloud API
+  version: 0.1.0
+  license: {name: Apache-2.0, identifier: Apache-2.0}
+  description: |
+    Contract between the control plane (builder A), web console (C) and identity (D).
+    Changes need a PR that touches only this file, reviewed by all builders.
+
+    Two hosts per cell:
+    - ingest: the OSS node protocol (`/v1/*`), unchanged from `niceday serve`.
+    - app: console API (`/api/v1/*`), auth (`/auth/*`), SCIM (`/scim/v2/*`), webhooks.
+
+    Rules:
+    - The tenant comes from the credential. `{org}` in a path must equal the
+      credential's org or the answer is 404 (not 403), so org slugs cannot be probed.
+    - Mutations with a session cookie need `Content-Type: application/json` and the
+      `X-Niceday-CSRF` header.
+    - Errors use the `Error` schema. 401 = no or bad credential, 403 = role too low,
+      404 = not found or other tenant, 409 = conflict, 422 = validation, 429 = rate limit.
+    - List endpoints use cursor pagination: `?cursor=&limit=` (limit 1-200, default 50).
+    - No endpoint sends paths, globs or patterns to nodes, and no endpoint commands
+      a node to act (invariants I1, I2).
+servers:
+  - url: https://app.us.niceday.cloud
+  - url: https://ingest.us.niceday.cloud
+security:
+  - session: []
+  - apiKey: []
+tags:
+  - {name: node, description: OSS node protocol on the ingest host}
+  - {name: org}
+  - {name: fleets}
+  - {name: policy}
+  - {name: nodes}
+  - {name: reports}
+  - {name: audit}
+  - {name: members}
+  - {name: keys}
+  - {name: sso}
+  - {name: billing}
+  - {name: setup}
+
+paths:
+  # ---------------------------------------------------------------- ingest host
+  /healthz:
+    get:
+      tags: [node]
+      security: []
+      responses:
+        "200": {description: ok, content: {text/plain: {schema: {type: string, example: "ok\n"}}}}
+  /v1/policy:
+    get:
+      tags: [node]
+      summary: Effective policy for the token's fleet (OSS compatible)
+      security: [{nodeToken: []}, {apiKey: []}]
+      responses:
+        "200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Policy"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
+    put:
+      tags: [node]
+      summary: Set the fleet override (OSS compatible off switch)
+      description: Needs an API key scoped to exactly one fleet with role admin. Node tokens get 403. Fields left out keep their value.
+      security: [{apiKey: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/PolicyPatch"}}}
+      responses:
+        "200": {description: effective policy, content: {application/json: {schema: {$ref: "#/components/schemas/Policy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "415": {$ref: "#/components/responses/Error"}
+  /v1/report:
+    post:
+      tags: [node]
+      summary: Node report (OSS compatible)
+      description: |
+        Body at most 4 MiB (413). `node` must be empty or equal the token's node (403).
+        Actions other than tow and crush are rejected (400). Items beyond 500 are dropped.
+        Reports are never rejected for billing reasons: they carry audit records of
+        tows and crushes that already happened on the node.
+      security: [{nodeToken: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/Report"}}}
+      responses:
+        "204": {description: accepted}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
+  /v1/nodes:
+    get:
+      tags: [node]
+      summary: Latest report per node in the key's fleet (OSS compatible)
+      security: [{apiKey: []}]
+      responses:
+        "200": {description: ok, content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/Report"}}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+
+  # ---------------------------------------------------------------- setup + auth (app host, owned by D)
+  /setup:
+    post:
+      tags: [setup]
+      summary: First-run setup for self-managed installs
+      security: [{setupToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [org_name, org_slug, admin_email]
+              properties:
+                org_name: {type: string}
+                org_slug: {$ref: "#/components/schemas/Slug"}
+                admin_email: {type: string, format: email}
+      responses:
+        "201": {description: owner created; session cookie set, content: {application/json: {schema: {$ref: "#/components/schemas/Me"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "409": {description: setup already done, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /auth/login:
+    post:
+      tags: [sso]
+      summary: Start login; returns where to go (SSO redirect or magic link sent)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [email], properties: {email: {type: string, format: email}}}
+      responses:
+        "200":
+          description: next step
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [next]
+                properties:
+                  next: {type: string, enum: [redirect, check_email]}
+                  redirect_url: {type: string, format: uri}
+  /auth/magic/{token}:
+    get:
+      tags: [sso]
+      security: []
+      parameters: [{name: token, in: path, required: true, schema: {type: string}}]
+      responses:
+        "302": {description: session cookie set; redirect to console}
+        "401": {$ref: "#/components/responses/Error"}
+  /auth/oidc/{connection}/start:
+    get:
+      tags: [sso]
+      security: []
+      parameters: [{$ref: "#/components/parameters/Connection"}]
+      responses: {"302": {description: redirect to IdP with state, nonce, PKCE}}
+  /auth/oidc/{connection}/callback:
+    get:
+      tags: [sso]
+      security: []
+      parameters: [{$ref: "#/components/parameters/Connection"}]
+      responses:
+        "302": {description: session cookie set}
+        "401": {$ref: "#/components/responses/Error"}
+  /auth/saml/{connection}/metadata:
+    get:
+      tags: [sso]
+      security: []
+      parameters: [{$ref: "#/components/parameters/Connection"}]
+      responses: {"200": {description: SP metadata, content: {application/samlmetadata+xml: {schema: {type: string}}}}}
+  /auth/saml/{connection}/acs:
+    post:
+      tags: [sso]
+      security: []
+      parameters: [{$ref: "#/components/parameters/Connection"}]
+      requestBody:
+        content: {application/x-www-form-urlencoded: {schema: {type: object, properties: {SAMLResponse: {type: string}, RelayState: {type: string}}}}}
+      responses:
+        "302": {description: session cookie set}
+        "401": {$ref: "#/components/responses/Error"}
+  /auth/logout:
+    post:
+      tags: [sso]
+      responses: {"204": {description: session revoked}}
+
+  # ---------------------------------------------------------------- SCIM 2.0 (owned by D)
+  /scim/v2/Users:
+    get:
+      tags: [sso]
+      security: [{scimToken: []}]
+      parameters:
+        - {name: filter, in: query, schema: {type: string}, description: 'Only `userName eq "..."` and `externalId eq "..."`'}
+        - {name: startIndex, in: query, schema: {type: integer, minimum: 1}}
+        - {name: count, in: query, schema: {type: integer, maximum: 200}}
+      responses: {"200": {description: SCIM ListResponse, content: {application/scim+json: {schema: {type: object}}}}}
+    post:
+      tags: [sso]
+      security: [{scimToken: []}]
+      requestBody: {content: {application/scim+json: {schema: {type: object}}}}
+      responses: {"201": {description: created}, "409": {description: exists}}
+  /scim/v2/Users/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    get: {tags: [sso], security: [{scimToken: []}], responses: {"200": {description: user}, "404": {description: not found}}}
+    put: {tags: [sso], security: [{scimToken: []}], responses: {"200": {description: replaced}}}
+    patch: {tags: [sso], security: [{scimToken: []}], description: "`active: false` removes the membership and revokes sessions", responses: {"200": {description: patched}}}
+    delete: {tags: [sso], security: [{scimToken: []}], responses: {"204": {description: membership removed}}}
+  /scim/v2/Groups:
+    get: {tags: [sso], security: [{scimToken: []}], responses: {"200": {description: SCIM ListResponse}}}
+    post: {tags: [sso], security: [{scimToken: []}], responses: {"201": {description: created}}}
+  /scim/v2/Groups/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    get: {tags: [sso], security: [{scimToken: []}], responses: {"200": {description: group}}}
+    patch: {tags: [sso], security: [{scimToken: []}], responses: {"200": {description: members changed; roles recomputed}}}
+    delete: {tags: [sso], security: [{scimToken: []}], responses: {"204": {description: deleted}}}
+
+  # ---------------------------------------------------------------- console API
+  /api/v1/me:
+    get:
+      tags: [org]
+      responses:
+        "200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Me"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+  /api/v1/orgs/{org}:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get:
+      tags: [org]
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Org"}}}}}
+    patch:
+      tags: [org]
+      description: "owner/admin. `force_observe` (kill switch), `path_mode`, `sso_enforced` (owner), `audit_retention_days` (owner)"
+      requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/OrgPatch"}}}}
+      responses:
+        "200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Org"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+
+  /api/v1/orgs/{org}/fleets:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get:
+      tags: [fleets]
+      parameters: [{$ref: "#/components/parameters/Cursor"}, {$ref: "#/components/parameters/Limit"}]
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/FleetList"}}}}}
+    post:
+      tags: [fleets]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/FleetCreate"}}}}
+      responses:
+        "201": {description: created, content: {application/json: {schema: {$ref: "#/components/schemas/Fleet"}}}}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/orgs/{org}/fleets/{fleet}:
+    parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}]
+    get: {tags: [fleets], responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Fleet"}}}}, "404": {$ref: "#/components/responses/Error"}}}
+    patch:
+      tags: [fleets]
+      requestBody: {content: {application/json: {schema: {type: object, properties: {name: {type: string}}, additionalProperties: false}}}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Fleet"}}}}}
+    delete:
+      tags: [fleets]
+      description: Soft delete. Revokes all node tokens and fleet-scoped API keys.
+      responses: {"204": {description: deleted}}
+
+  /api/v1/orgs/{org}/policy:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get: {tags: [policy], summary: Org default, responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Policy"}}}}}}
+    put:
+      tags: [policy]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Policy"}}}}
+      responses:
+        "200": {description: clamped result, content: {application/json: {schema: {$ref: "#/components/schemas/Policy"}}}}
+        "422": {$ref: "#/components/responses/Error"}
+  /api/v1/orgs/{org}/fleets/{fleet}/policy:
+    parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}]
+    get:
+      tags: [policy]
+      responses: {"200": {description: override, default and effective, content: {application/json: {schema: {$ref: "#/components/schemas/FleetPolicy"}}}}}
+    put:
+      tags: [policy]
+      description: Replaces the override. null = inherit.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/PolicyOverride"}}}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/FleetPolicy"}}}}}
+    delete:
+      tags: [policy]
+      description: Remove the override; fleet inherits the org default.
+      responses: {"204": {description: removed}}
+
+  /api/v1/orgs/{org}/fleets/{fleet}/nodes:
+    parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}]
+    get:
+      tags: [nodes]
+      parameters:
+        - {$ref: "#/components/parameters/Cursor"}
+        - {$ref: "#/components/parameters/Limit"}
+        - {name: status, in: query, schema: {type: string, enum: [active, stale, never_reported, revoked]}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/NodeList"}}}}}
+    post:
+      tags: [nodes]
+      summary: Enroll a node; the token is returned once
+      description: owner, admin, or an `enroller` key for this fleet. Plan node limits are enforced here (402), never at report time.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/NodeCreate"}}}}
+      responses:
+        "201": {description: created, content: {application/json: {schema: {$ref: "#/components/schemas/NodeWithToken"}}}}
+        "402": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+  /api/v1/orgs/{org}/fleets/{fleet}/nodes/{node}:
+    parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}, {$ref: "#/components/parameters/Node"}]
+    get: {tags: [nodes], responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}}}
+    delete: {tags: [nodes], description: Revokes tokens, keeps history and audit., responses: {"204": {description: deleted}}}
+  /api/v1/orgs/{org}/fleets/{fleet}/nodes/{node}/rotate:
+    parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}, {$ref: "#/components/parameters/Node"}]
+    post:
+      tags: [nodes]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                grace_seconds: {type: integer, minimum: 0, maximum: 86400, default: 0}
+                expires_in_seconds: {type: integer, minimum: 3600, maximum: 31536000}
+      responses: {"200": {description: new token, content: {application/json: {schema: {$ref: "#/components/schemas/NodeWithToken"}}}}}
+  /api/v1/orgs/{org}/fleets/{fleet}/nodes/{node}/revoke:
+    parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}, {$ref: "#/components/parameters/Node"}]
+    post: {tags: [nodes], responses: {"204": {description: all tokens revoked, effective on the next request}}}
+  /api/v1/orgs/{org}/fleets/{fleet}/nodes/{node}/report:
+    parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}, {$ref: "#/components/parameters/Node"}]
+    get:
+      tags: [reports]
+      responses:
+        "200": {description: latest report, content: {application/json: {schema: {$ref: "#/components/schemas/Report"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+
+  /api/v1/orgs/{org}/review-items:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get:
+      tags: [reports]
+      parameters:
+        - {$ref: "#/components/parameters/Cursor"}
+        - {$ref: "#/components/parameters/Limit"}
+        - {name: fleet, in: query, schema: {type: string}}
+        - {name: agent, in: query, schema: {type: string}, description: "claude-code, cursor, codex, or `unknown`"}
+        - {name: sort, in: query, schema: {type: string, enum: [bytes, age], default: bytes}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/ReviewItemList"}}}}}
+  /api/v1/orgs/{org}/metrics:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get:
+      tags: [reports]
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string, format: date}}
+        - {name: to, in: query, required: true, schema: {type: string, format: date}}
+        - {name: fleet, in: query, schema: {type: string}}
+        - {name: group_by, in: query, schema: {type: string, enum: [day, fleet, node, agent], default: day}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Metrics"}}}}}
+
+  /api/v1/orgs/{org}/audit:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get:
+      tags: [audit]
+      description: owner, admin, auditor. Newest first.
+      parameters:
+        - {$ref: "#/components/parameters/Cursor"}
+        - {$ref: "#/components/parameters/Limit"}
+        - {name: action, in: query, schema: {type: string}}
+        - {name: fleet, in: query, schema: {type: string}}
+        - {name: actor_type, in: query, schema: {type: string}}
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {name: format, in: query, schema: {type: string, enum: [json, csv], default: json}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/AuditList"}}, text/csv: {schema: {type: string}}}}}
+  /api/v1/orgs/{org}/audit/verify:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get:
+      tags: [audit]
+      parameters:
+        - {name: from_seq, in: query, schema: {type: integer, minimum: 1}}
+        - {name: to_seq, in: query, schema: {type: integer}}
+      responses:
+        "200":
+          description: chain check
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, from_seq, to_seq, head_hash]
+                properties:
+                  ok: {type: boolean}
+                  from_seq: {type: integer}
+                  to_seq: {type: integer}
+                  head_hash: {type: string, description: hex}
+                  first_bad_seq: {type: integer}
+  /api/v1/orgs/{org}/audit-sinks:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get: {tags: [audit], responses: {"200": {description: ok, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/AuditSink"}}}}}}}}}
+    post:
+      tags: [audit]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/AuditSinkCreate"}}}}
+      responses: {"201": {description: created, content: {application/json: {schema: {$ref: "#/components/schemas/AuditSink"}}}}}
+  /api/v1/orgs/{org}/audit-sinks/{sink}:
+    parameters: [{$ref: "#/components/parameters/Org"}, {name: sink, in: path, required: true, schema: {type: string, format: uuid}}]
+    delete: {tags: [audit], responses: {"204": {description: deleted}}}
+  /api/v1/orgs/{org}/audit-sinks/{sink}/test:
+    parameters: [{$ref: "#/components/parameters/Org"}, {name: sink, in: path, required: true, schema: {type: string, format: uuid}}]
+    post: {tags: [audit], responses: {"200": {description: test result, content: {application/json: {schema: {type: object, properties: {ok: {type: boolean}, error: {type: string}}}}}}}}
+
+  /api/v1/orgs/{org}/members:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get: {tags: [members], responses: {"200": {description: ok, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Member"}}, next_cursor: {type: string}}}}}}}}
+  /api/v1/orgs/{org}/members/{user}:
+    parameters: [{$ref: "#/components/parameters/Org"}, {name: user, in: path, required: true, schema: {type: string, format: uuid}}]
+    patch:
+      tags: [members]
+      description: SCIM-managed members get 409; change them in the IdP.
+      requestBody: {content: {application/json: {schema: {type: object, properties: {role: {$ref: "#/components/schemas/Role"}}}}}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Member"}}}}, "409": {$ref: "#/components/responses/Error"}}
+    delete: {tags: [members], description: Removes membership and revokes sessions. The last owner cannot be removed (409)., responses: {"204": {description: removed}}}
+  /api/v1/orgs/{org}/invitations:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    post:
+      tags: [members]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [email, role], properties: {email: {type: string, format: email}, role: {$ref: "#/components/schemas/Role"}}}}}}
+      responses: {"201": {description: invitation sent}}
+
+  /api/v1/orgs/{org}/api-keys:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get: {tags: [keys], responses: {"200": {description: ok, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/ApiKey"}}}}}}}}}
+    post:
+      tags: [keys]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/ApiKeyCreate"}}}}
+      responses:
+        "201": {description: created; secret shown once, content: {application/json: {schema: {$ref: "#/components/schemas/ApiKeyWithSecret"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/orgs/{org}/api-keys/{key}:
+    parameters: [{$ref: "#/components/parameters/Org"}, {name: key, in: path, required: true, schema: {type: string, pattern: "^[0-9a-f]{16}$"}}]
+    delete: {tags: [keys], responses: {"204": {description: revoked}}}
+
+  /api/v1/orgs/{org}/sso:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get: {tags: [sso], description: owner only, responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/SsoSettings"}}}}}}
+    put:
+      tags: [sso]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/SsoConnectionInput"}}}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/SsoSettings"}}}}, "422": {$ref: "#/components/responses/Error"}}
+    delete: {tags: [sso], responses: {"204": {description: connection removed; sso_enforced turned off}}}
+  /api/v1/orgs/{org}/domains:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    post:
+      tags: [sso]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [domain], properties: {domain: {type: string}}}}}}
+      responses: {"201": {description: add this TXT record, content: {application/json: {schema: {$ref: "#/components/schemas/Domain"}}}}}
+  /api/v1/orgs/{org}/domains/{domain}/verify:
+    parameters: [{$ref: "#/components/parameters/Org"}, {name: domain, in: path, required: true, schema: {type: string}}]
+    post: {tags: [sso], responses: {"200": {description: result, content: {application/json: {schema: {$ref: "#/components/schemas/Domain"}}}}}}
+  /api/v1/orgs/{org}/scim-tokens:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    post:
+      tags: [sso]
+      description: owner only. Replaces any existing SCIM token after `grace_seconds`.
+      requestBody: {content: {application/json: {schema: {type: object, properties: {grace_seconds: {type: integer, minimum: 0, maximum: 86400}}}}}}
+      responses: {"201": {description: token shown once, content: {application/json: {schema: {type: object, required: [token, scim_base_url], properties: {token: {type: string}, scim_base_url: {type: string, format: uri}}}}}}}
+
+  /api/v1/orgs/{org}/billing:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    get:
+      tags: [billing]
+      description: owner only
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Billing"}}}}}
+  /api/v1/orgs/{org}/billing/portal:
+    parameters: [{$ref: "#/components/parameters/Org"}]
+    post: {tags: [billing], responses: {"200": {description: provider portal URL, content: {application/json: {schema: {type: object, properties: {url: {type: string, format: uri}}}}}}}}
+  /webhooks/stripe:
+    post: {tags: [billing], security: [], description: Verified by Stripe signature header., responses: {"200": {description: ok}, "400": {description: bad signature}}}
+  /webhooks/aws-marketplace:
+    post: {tags: [billing], security: [], description: SNS notification; signature and topic ARN verified., responses: {"200": {description: ok}}}
+  /marketplace/aws:
+    post: {tags: [billing], security: [], description: Fulfillment landing; resolves the registration token, then shows the region picker., responses: {"303": {description: redirect}}}
+
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: nd_session}
+    apiKey: {type: http, scheme: bearer, description: "`ndk_<16hex>_<secret>`"}
+    nodeToken: {type: http, scheme: bearer, description: "`ndt_<16hex>_<secret>` (OSS format)"}
+    scimToken: {type: http, scheme: bearer, description: "`nds_<16hex>_<secret>`"}
+    setupToken: {type: http, scheme: bearer, description: First-run token from the secret manager}
+  parameters:
+    Org: {name: org, in: path, required: true, schema: {$ref: "#/components/schemas/Slug"}}
+    Fleet: {name: fleet, in: path, required: true, schema: {$ref: "#/components/schemas/Slug"}}
+    Node: {name: node, in: path, required: true, schema: {$ref: "#/components/schemas/NodeName"}}
+    Connection: {name: connection, in: path, required: true, schema: {type: string, format: uuid}}
+    Cursor: {name: cursor, in: query, schema: {type: string}}
+    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+  responses:
+    Error:
+      description: error
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string, description: "machine code, e.g. unauthorized, forbidden, not_found, conflict, invalid, rate_limited, plan_limit"}
+        message: {type: string}
+        request_id: {type: string}
+    Slug: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$"}
+    NodeName: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}
+    Role: {type: string, enum: [owner, admin, viewer, auditor, member], description: "member has no org-wide access; see fleet_roles"}
+    KeyRole: {type: string, enum: [admin, viewer, auditor, enroller]}
+    Mode: {type: string, enum: [observe, tow]}
+
+    Policy:
+      description: Exactly the OSS Policy fields. Never extend with paths or patterns (I1).
+      type: object
+      additionalProperties: false
+      required: [mode, worktree_idle_hours, temp_idle_hours, branch_idle_hours, junk_idle_hours, lot_days]
+      properties:
+        mode: {$ref: "#/components/schemas/Mode"}
+        worktree_idle_hours: {type: integer, minimum: 1, maximum: 87600}
+        temp_idle_hours: {type: integer, minimum: 1, maximum: 87600}
+        branch_idle_hours: {type: integer, minimum: 1, maximum: 87600}
+        junk_idle_hours: {type: integer, minimum: 1, maximum: 87600}
+        lot_days: {type: integer, minimum: 1, maximum: 3650}
+    PolicyPatch:
+      description: OSS PUT semantics; fields left out keep their value. Unknown fields are 400.
+      type: object
+      additionalProperties: false
+      properties:
+        mode: {$ref: "#/components/schemas/Mode"}
+        worktree_idle_hours: {type: integer}
+        temp_idle_hours: {type: integer}
+        branch_idle_hours: {type: integer}
+        junk_idle_hours: {type: integer}
+        lot_days: {type: integer}
+    PolicyOverride:
+      type: object
+      additionalProperties: false
+      properties:
+        mode: {oneOf: [{$ref: "#/components/schemas/Mode"}, {type: "null"}]}
+        worktree_idle_hours: {type: [integer, "null"], minimum: 1, maximum: 87600}
+        temp_idle_hours: {type: [integer, "null"], minimum: 1, maximum: 87600}
+        branch_idle_hours: {type: [integer, "null"], minimum: 1, maximum: 87600}
+        junk_idle_hours: {type: [integer, "null"], minimum: 1, maximum: 87600}
+        lot_days: {type: [integer, "null"], minimum: 1, maximum: 3650}
+    FleetPolicy:
+      type: object
+      required: [org_default, override, effective, force_observe]
+      properties:
+        org_default: {$ref: "#/components/schemas/Policy"}
+        override: {$ref: "#/components/schemas/PolicyOverride"}
+        effective: {$ref: "#/components/schemas/Policy"}
+        force_observe: {type: boolean, description: org kill switch is on; effective mode is observe}
+
+    # OSS wire types (cmd/niceday/node.go, scan.go). Keep field names identical.
+    Tally:
+      type: object
+      required: [count, bytes]
+      properties: {count: {type: integer}, bytes: {type: integer, format: int64}}
+    Item:
+      type: object
+      required: [kind, path, bytes, verdict, reason]
+      properties:
+        kind: {type: string, enum: [worktree, ghost, branch, temp, junk]}
+        path: {type: string, description: "branch name for kind branch; may be redacted per org path_mode"}
+        repo: {type: string}
+        branch: {type: string}
+        sha: {type: string}
+        admin: {type: string}
+        agent: {type: string, description: "claude-code, cursor, codex, or empty"}
+        bytes: {type: integer, format: int64}
+        last_used: {type: string, format: date-time}
+        verdict: {type: string, enum: [tow, review, keep]}
+        reason: {type: string}
+    Action:
+      type: object
+      required: [time, action, id, kind, path, bytes]
+      properties:
+        time: {type: string, format: date-time}
+        action: {type: string, enum: [tow, crush]}
+        id: {type: string, description: lot entry id}
+        kind: {type: string}
+        path: {type: string}
+        repo: {type: string}
+        bytes: {type: integer, format: int64}
+    Report:
+      type: object
+      required: [node, mode, totals, items]
+      properties:
+        node: {type: string, description: "empty or the token's node name"}
+        mode: {$ref: "#/components/schemas/Mode"}
+        time: {type: string, format: date-time, description: set by the server}
+        totals: {type: object, additionalProperties: {$ref: "#/components/schemas/Tally"}, description: "keys tow, review, keep, lot"}
+        items: {type: array, maxItems: 500, items: {$ref: "#/components/schemas/Item"}}
+        actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
+        auth: {type: string, enum: [node, shared], description: set by the server}
+
+    Me:
+      type: object
+      required: [user, org, role, orgs]
+      properties:
+        user: {type: object, required: [id, email], properties: {id: {type: string, format: uuid}, email: {type: string}, name: {type: string}}}
+        org: {$ref: "#/components/schemas/Org"}
+        role: {$ref: "#/components/schemas/Role"}
+        fleet_roles: {type: array, items: {type: object, properties: {fleet: {$ref: "#/components/schemas/Slug"}, role: {type: string, enum: [admin, viewer]}}}}
+        orgs: {type: array, items: {type: object, properties: {slug: {type: string}, name: {type: string}, role: {$ref: "#/components/schemas/Role"}}}}
+        csrf: {type: string, description: value for the X-Niceday-CSRF header}
+    Org:
+      type: object
+      required: [id, slug, name, region, plan, force_observe, path_mode, sso_enforced]
+      properties:
+        id: {type: string, format: uuid}
+        slug: {$ref: "#/components/schemas/Slug"}
+        name: {type: string}
+        region: {type: string, enum: [us, eu]}
+        plan: {type: string, enum: [free, team, enterprise]}
+        force_observe: {type: boolean}
+        path_mode: {type: string, enum: [full, hashed, none]}
+        sso_enforced: {type: boolean}
+        audit_retention_days: {type: integer}
+        ingest_url: {type: string, format: uri}
+    OrgPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        force_observe: {type: boolean}
+        path_mode: {type: string, enum: [full, hashed, none]}
+        sso_enforced: {type: boolean}
+        audit_retention_days: {type: integer, minimum: 90, maximum: 2557}
+
+    FleetCreate:
+      type: object
+      required: [slug, name]
+      additionalProperties: false
+      properties: {slug: {$ref: "#/components/schemas/Slug"}, name: {type: string}}
+    Fleet:
+      type: object
+      required: [id, slug, name, node_count, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        slug: {$ref: "#/components/schemas/Slug"}
+        name: {type: string}
+        node_count: {type: integer}
+        has_override: {type: boolean}
+        effective_mode: {$ref: "#/components/schemas/Mode"}
+        totals: {type: object, additionalProperties: {$ref: "#/components/schemas/Tally"}}
+        created_at: {type: string, format: date-time}
+    FleetList:
+      type: object
+      required: [items]
+      properties: {items: {type: array, items: {$ref: "#/components/schemas/Fleet"}}, next_cursor: {type: string}}
+
+    NodeCreate:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: {$ref: "#/components/schemas/NodeName"}
+        expires_in_seconds: {type: integer, minimum: 3600, maximum: 31536000, description: "required for enroller keys (max 604800)"}
+    Node:
+      type: object
+      required: [id, name, fleet, status, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {$ref: "#/components/schemas/NodeName"}
+        fleet: {$ref: "#/components/schemas/Slug"}
+        status: {type: string, enum: [active, stale, never_reported, revoked, token_expired]}
+        policy_mode: {$ref: "#/components/schemas/Mode"}
+        reported_mode: {$ref: "#/components/schemas/Mode"}
+        towing: {type: boolean, description: "policy_mode == tow && reported_mode == tow; false means the node lacks --allow-tow or has not picked up the policy"}
+        last_report_at: {type: string, format: date-time}
+        totals: {type: object, additionalProperties: {$ref: "#/components/schemas/Tally"}}
+        token_expires_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+    NodeWithToken:
+      allOf:
+        - {$ref: "#/components/schemas/Node"}
+        - type: object
+          required: [token, server_url, command]
+          properties:
+            token: {type: string, description: shown once}
+            server_url: {type: string, format: uri}
+            command: {type: string, description: copy-paste `niceday node` command without the token value}
+    NodeList:
+      type: object
+      required: [items]
+      properties: {items: {type: array, items: {$ref: "#/components/schemas/Node"}}, next_cursor: {type: string}}
+
+    ReviewItem:
+      type: object
+      required: [node, fleet, kind, agent, bytes, reason, first_seen_at]
+      properties:
+        node: {type: string}
+        fleet: {type: string}
+        kind: {type: string}
+        path: {type: string, description: absent when path_mode is none}
+        path_hash: {type: string, description: present when path_mode is hashed}
+        repo: {type: string}
+        branch: {type: string}
+        agent: {type: string}
+        bytes: {type: integer, format: int64}
+        last_used: {type: string, format: date-time}
+        reason: {type: string}
+        first_seen_at: {type: string, format: date-time}
+    ReviewItemList:
+      type: object
+      required: [items, total]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/ReviewItem"}}
+        total: {type: object, properties: {count: {type: integer}, bytes: {type: integer, format: int64}}}
+        by_agent: {type: object, additionalProperties: {$ref: "#/components/schemas/Tally"}}
+        next_cursor: {type: string}
+    Metrics:
+      type: object
+      required: [series, summary]
+      properties:
+        summary:
+          type: object
+          properties:
+            reclaimed_bytes: {type: integer, format: int64, description: sum of crush action bytes; disk is freed only at crush}
+            impounded_bytes: {type: integer, format: int64}
+            ready_to_tow: {$ref: "#/components/schemas/Tally"}
+            towed: {$ref: "#/components/schemas/Tally"}
+            crushed: {$ref: "#/components/schemas/Tally"}
+            review: {$ref: "#/components/schemas/Tally"}
+            active_nodes: {type: integer}
+            towing_nodes: {type: integer}
+        series:
+          type: array
+          items:
+            type: object
+            required: [key]
+            properties:
+              key: {type: string, description: "date, fleet slug, node name or agent per group_by"}
+              towed: {$ref: "#/components/schemas/Tally"}
+              crushed: {$ref: "#/components/schemas/Tally"}
+              review: {$ref: "#/components/schemas/Tally"}
+
+    AuditEvent:
+      type: object
+      required: [seq, id, time, actor, action, hash, prev_hash]
+      properties:
+        seq: {type: integer}
+        id: {type: string, format: uuid}
+        time: {type: string, format: date-time}
+        actor: {type: object, required: [type, id, label], properties: {type: {type: string, enum: [user, api_key, node, scim, system, staff]}, id: {type: string}, label: {type: string}}}
+        action: {type: string, example: policy.update}
+        target: {type: object, properties: {type: {type: string}, id: {type: string}}}
+        fleet: {type: string}
+        data: {type: object}
+        ip: {type: string}
+        user_agent: {type: string}
+        prev_hash: {type: string, description: hex}
+        hash: {type: string, description: hex}
+    AuditList:
+      type: object
+      required: [items]
+      properties: {items: {type: array, items: {$ref: "#/components/schemas/AuditEvent"}}, next_cursor: {type: string}}
+    AuditSinkCreate:
+      type: object
+      required: [kind, config]
+      properties:
+        kind: {type: string, enum: [s3, gcs, azblob, webhook]}
+        config:
+          type: object
+          description: "s3: bucket, prefix, region, role_arn (external id is generated by us and returned). gcs: bucket, prefix. azblob: account, container, prefix. webhook: url, format (json, splunk_hec, datadog)."
+        secret: {type: string, writeOnly: true, description: webhook HMAC secret or HEC token; stored encrypted, never returned}
+    AuditSink:
+      type: object
+      required: [id, kind, config, enabled]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string}
+        config: {type: object}
+        external_id: {type: string, description: for S3 role trust policies}
+        enabled: {type: boolean}
+        exported_seq: {type: integer}
+        last_success_at: {type: string, format: date-time}
+        last_error: {type: string}
+
+    Member:
+      type: object
+      required: [user_id, email, role, source, active]
+      properties:
+        user_id: {type: string, format: uuid}
+        email: {type: string}
+        name: {type: string}
+        role: {$ref: "#/components/schemas/Role"}
+        source: {type: string, enum: [invite, scim, sso_jit, signup]}
+        active: {type: boolean}
+    ApiKeyCreate:
+      type: object
+      required: [name, role, expires_in_seconds]
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        role: {$ref: "#/components/schemas/KeyRole"}
+        fleet: {$ref: "#/components/schemas/Slug"}
+        expires_in_seconds: {type: integer, minimum: 3600, maximum: 31536000}
+    ApiKey:
+      type: object
+      required: [id, name, role, created_at, expires_at]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        role: {$ref: "#/components/schemas/KeyRole"}
+        fleet: {type: string}
+        created_by: {type: string}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        last_used_at: {type: string, format: date-time}
+    ApiKeyWithSecret:
+      allOf:
+        - {$ref: "#/components/schemas/ApiKey"}
+        - {type: object, required: [secret], properties: {secret: {type: string, description: shown once}}}
+
+    SsoConnectionInput:
+      type: object
+      required: [kind]
+      properties:
+        kind: {type: string, enum: [oidc, saml]}
+        oidc:
+          type: object
+          properties:
+            issuer: {type: string, format: uri}
+            client_id: {type: string}
+            client_secret: {type: string, writeOnly: true}
+        saml:
+          type: object
+          properties:
+            idp_metadata_url: {type: string, format: uri}
+            idp_metadata_xml: {type: string}
+        jit_role: {type: [string, "null"], enum: [viewer, auditor, null]}
+        group_roles: {type: object, additionalProperties: {type: string, enum: [admin, viewer, auditor]}, description: SCIM/IdP group -> role}
+        enabled: {type: boolean}
+    SsoSettings:
+      type: object
+      properties:
+        connection:
+          type: object
+          properties:
+            id: {type: string, format: uuid}
+            kind: {type: string}
+            enabled: {type: boolean}
+            oidc: {type: object, properties: {issuer: {type: string}, client_id: {type: string}, redirect_uri: {type: string}}}
+            saml: {type: object, properties: {sp_entity_id: {type: string}, acs_url: {type: string}, metadata_url: {type: string}}}
+            jit_role: {type: string}
+        domains: {type: array, items: {$ref: "#/components/schemas/Domain"}}
+        scim_enabled: {type: boolean}
+        sso_enforced: {type: boolean}
+    Domain:
+      type: object
+      required: [domain, txt_name, txt_value, verified]
+      properties:
+        domain: {type: string}
+        txt_name: {type: string, example: _niceday-verify.example.com}
+        txt_value: {type: string}
+        verified: {type: boolean}
+    Billing:
+      type: object
+      required: [plan, provider]
+      properties:
+        plan: {type: string, enum: [free, team, enterprise]}
+        provider: {type: string, enum: [none, stripe, aws_marketplace, gcp_marketplace, azure_marketplace, invoice]}
+        status: {type: string}
+        node_limit: {type: [integer, "null"]}
+        current_period: {type: object, properties: {start: {type: string, format: date}, active_nodes: {type: integer}}}
+        history: {type: array, items: {type: object, properties: {period: {type: string, format: date}, active_nodes: {type: integer}}}}
