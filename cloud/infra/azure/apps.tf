@@ -27,6 +27,7 @@ locals {
     api = {
       NICEDAY_DB_SECRET                  = azurerm_key_vault_secret.db["api"].name
       NICEDAY_SETUP_TOKEN_SECRET         = azurerm_key_vault_secret.setup.name
+      NICEDAY_PATH_KEY_SECRET            = azurerm_key_vault_secret.path_key.name
       NICEDAY_KMS_KEY                    = local.kms_key
       NICEDAY_AZURE_SERVICEBUS_NAMESPACE = local.sb_ns
       NICEDAY_QUEUE_PREFIX               = "${var.name}-"
@@ -37,6 +38,7 @@ locals {
     }
     ingest = {
       NICEDAY_DB_SECRET        = azurerm_key_vault_secret.db["api"].name
+      NICEDAY_PATH_KEY_SECRET  = azurerm_key_vault_secret.path_key.name
       NICEDAY_CLIENT_IP_HEADER = "X-Forwarded-For"
     }
     worker = {

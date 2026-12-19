@@ -2,6 +2,9 @@
 #
 #   setup token:  docker compose run --rm --entrypoint cat secrets /app/niceday-setup-token
 #   console:      http://localhost:8080/setup
+#   sign-in mail: docker compose cp app:/var/lib/niceday/mail/outbox.txt -   (no SMTP
+#                 configured: links are written to this file, never to the logs;
+#                 set NICEDAY_SMTP_ADDR / NICEDAY_SMTP_FROM to send real mail)
 #
 # Not for production: one Postgres container, no backups, no TLS, bound to
 # localhost only. The app never connects as a superuser: `secrets` generates
@@ -33,6 +36,7 @@ x-app: &app
     NICEDAY_WORKER_DB_SECRET: niceday-db-worker
     NICEDAY_RETENTION_DB_SECRET: niceday-db-retention
     NICEDAY_SETUP_TOKEN_SECRET: niceday-setup-token
+    NICEDAY_PATH_KEY_SECRET: niceday-path-key
     NICEDAY_AUDIT_BUCKET: audit
 
 services:
@@ -62,6 +66,7 @@ services:
           put /mig/niceday-db-$$r "$$(cat /app/niceday-db-$$r)"
         done
         put /app/niceday-setup-token "$$(gen)"
+        put /app/niceday-path-key "$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
         chown -R 70:70 /pg && chmod 400 /pg/*
         chown -R 65532:65532 /app /mig && chmod 400 /app/* /app/.pw-* /mig/*
 
@@ -111,6 +116,9 @@ services:
       NICEDAY_ADDR: ":8080"
       NICEDAY_PUBLIC_URL: http://localhost:${NICEDAY_PORT:-8080}
       NICEDAY_INGEST_URL: http://localhost:${NICEDAY_PORT:-8080}
+      NICEDAY_MAIL_FILE: /var/lib/niceday/mail/outbox.txt
+      NICEDAY_SMTP_ADDR: ${NICEDAY_SMTP_ADDR:-}
+      NICEDAY_SMTP_FROM: ${NICEDAY_SMTP_FROM:-}
 
 configs:
   init-owner:

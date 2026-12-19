@@ -201,6 +201,12 @@ resource secSetup 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
   parent: kv
   name: 'setup-token'
 }
+// Cell key for hashed report paths (NICEDAY_PATH_KEY_SECRET). Created once;
+// never rotate it (stored path hashes would change).
+resource secPathKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
+  parent: kv
+  name: 'path-key'
+}
 
 // Writes the login URLs and the setup token only if they do not exist yet.
 // Values are generated inside the script container, passed to az by file (not
@@ -256,6 +262,7 @@ resource ensureSecrets 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
       exists db-worker || url niceday_worker_login | put db-worker
       exists db-retention || url niceday_retention_login | put db-retention
       exists setup-token || gen | put setup-token
+      exists path-key || gen | put path-key
     '''
   }
   dependsOn: [raSecretsWriter]
@@ -272,6 +279,18 @@ resource raApiSetup 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secSetup
   name: guid(secSetup.id, 'api', rKvSecretsUser)
   properties: { principalId: ids[0].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
+}
+resource raApiPathKey 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: secPathKey
+  name: guid(secPathKey.id, 'api', rKvSecretsUser)
+  properties: { principalId: ids[0].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
+}
+resource raIngestPathKey 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: secPathKey
+  name: guid(secPathKey.id, 'ingest', rKvSecretsUser)
+  properties: { principalId: ids[1].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
   dependsOn: [ensureSecrets]
 }
 resource raIngestDb 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
@@ -439,6 +458,7 @@ var roleEnv = {
   api: [
     { name: 'NICEDAY_DB_SECRET', value: secApi.name }
     { name: 'NICEDAY_SETUP_TOKEN_SECRET', value: secSetup.name }
+    { name: 'NICEDAY_PATH_KEY_SECRET', value: secPathKey.name }
     { name: 'NICEDAY_KMS_KEY', value: '${kv.properties.vaultUri}keys/cell' }
     { name: 'NICEDAY_AZURE_SERVICEBUS_NAMESPACE', value: '${sb.name}.servicebus.windows.net' }
     { name: 'NICEDAY_QUEUE_PREFIX', value: '${name}-' }
@@ -449,6 +469,7 @@ var roleEnv = {
   ]
   ingest: [
     { name: 'NICEDAY_DB_SECRET', value: secApi.name }
+    { name: 'NICEDAY_PATH_KEY_SECRET', value: secPathKey.name }
     { name: 'NICEDAY_CLIENT_IP_HEADER', value: 'X-Forwarded-For' }
   ]
   worker: [
@@ -595,7 +616,7 @@ resource apps 'Microsoft.App/containerApps@2024-03-01' = [for (r, i) in appRoles
       }
     }
   }
-  dependsOn: [migrateRun, raApiDb, raApiSetup, raIngestDb, raWorkerDb, raKeyApi, raKeyWorker, raSbApiSend, raSbWorkerSend, raSbWorkerReceive, raAuditWorker]
+  dependsOn: [migrateRun, raApiDb, raApiSetup, raApiPathKey, raIngestPathKey, raIngestDb, raWorkerDb, raKeyApi, raKeyWorker, raSbApiSend, raSbWorkerSend, raSbWorkerReceive, raAuditWorker]
 }]
 
 output consoleUrl string = publicUrl

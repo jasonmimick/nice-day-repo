@@ -391,6 +391,16 @@ Resources:
       GenerateSecretString:
         PasswordLength: 48
         ExcludePunctuation: true
+  PathKey:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: !Sub Cell key for hashed report paths (${AWS::StackName}). Never rotate it; stored path hashes would change.
+      KmsKeyId: !Ref CellKey
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
 
   # ------------------------------------------------------------ database
   DbSubnets:
@@ -550,7 +560,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: [!Ref ApiUrl, !Ref SetupToken]
+                Resource: [!Ref ApiUrl, !Ref SetupToken, !Ref PathKey]
               - Effect: Allow
                 Action: [kms:GenerateDataKey, kms:Decrypt]
                 Resource: !GetAtt CellKey.Arn
@@ -575,7 +585,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !Ref ApiUrl
+                Resource: [!Ref ApiUrl, !Ref PathKey]
               - Effect: Allow
                 Action: kms:Decrypt
                 Resource: !GetAtt CellKey.Arn
@@ -709,6 +719,7 @@ Resources:
             - { Name: AWS_REGION, Value: !Ref AWS::Region }
             - { Name: NICEDAY_DB_SECRET, Value: !Ref ApiUrl }
             - { Name: NICEDAY_SETUP_TOKEN_SECRET, Value: !Ref SetupToken }
+            - { Name: NICEDAY_PATH_KEY_SECRET, Value: !Ref PathKey }
             - { Name: NICEDAY_KMS_KEY, Value: !GetAtt CellKey.Arn }
             - { Name: NICEDAY_QUEUE_PREFIX, Value: !Sub "${AWS::StackName}-" }
             - { Name: NICEDAY_ADMIN_EMAIL, Value: !Ref AdminEmail }
@@ -749,6 +760,7 @@ Resources:
             - { Name: NICEDAY_ADDR, Value: ":8080" }
             - { Name: AWS_REGION, Value: !Ref AWS::Region }
             - { Name: NICEDAY_DB_SECRET, Value: !Ref ApiUrl }
+            - { Name: NICEDAY_PATH_KEY_SECRET, Value: !Ref PathKey }
             - { Name: NICEDAY_CLIENT_IP_HEADER, Value: !If [HasDomain, X-Forwarded-For, X-Niceday-Viewer-Ip] }
           LogConfiguration:
             LogDriver: awslogs

@@ -18,12 +18,12 @@ locals {
   # One least-privilege policy per role (docs/ARCHITECTURE.md, IAM).
   role_policies = {
     api = jsonencode([
-      { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [aws_secretsmanager_secret.db_url["api"].arn, aws_secretsmanager_secret.setup_token.arn] },
+      { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [aws_secretsmanager_secret.db_url["api"].arn, aws_secretsmanager_secret.setup_token.arn, aws_secretsmanager_secret.path_key.arn] },
       { Effect = "Allow", Action = ["kms:GenerateDataKey", "kms:Decrypt"], Resource = aws_kms_key.cell.arn },
       { Effect = "Allow", Action = ["sqs:GetQueueUrl", "sqs:SendMessage"], Resource = local.queue_arns },
     ])
     ingest = jsonencode([
-      { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = aws_secretsmanager_secret.db_url["api"].arn },
+      { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [aws_secretsmanager_secret.db_url["api"].arn, aws_secretsmanager_secret.path_key.arn] },
       { Effect = "Allow", Action = "kms:Decrypt", Resource = aws_kms_key.cell.arn, Condition = local.secret_via },
     ])
     worker = jsonencode([
@@ -55,6 +55,7 @@ locals {
       { name = "NICEDAY_ADDR", value = ":8080" },
       { name = "NICEDAY_DB_SECRET", value = aws_secretsmanager_secret.db_url["api"].arn },
       { name = "NICEDAY_SETUP_TOKEN_SECRET", value = aws_secretsmanager_secret.setup_token.arn },
+      { name = "NICEDAY_PATH_KEY_SECRET", value = aws_secretsmanager_secret.path_key.arn },
       { name = "NICEDAY_KMS_KEY", value = aws_kms_key.cell.arn },
       { name = "NICEDAY_QUEUE_PREFIX", value = "${var.name}-" },
       { name = "NICEDAY_ADMIN_EMAIL", value = var.admin_email },
@@ -65,6 +66,7 @@ locals {
     ingest = [
       { name = "NICEDAY_ADDR", value = ":8080" },
       { name = "NICEDAY_DB_SECRET", value = aws_secretsmanager_secret.db_url["api"].arn },
+      { name = "NICEDAY_PATH_KEY_SECRET", value = aws_secretsmanager_secret.path_key.arn },
       { name = "NICEDAY_CLIENT_IP_HEADER", value = local.ip_header },
     ]
     worker = [

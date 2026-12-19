@@ -8,6 +8,7 @@ locals {
     api = {
       NICEDAY_DB_SECRET          = google_secret_manager_secret.db_url["api"].secret_id
       NICEDAY_SETUP_TOKEN_SECRET = google_secret_manager_secret.setup_token.secret_id
+      NICEDAY_PATH_KEY_SECRET    = google_secret_manager_secret.path_key.secret_id
       NICEDAY_KMS_KEY            = google_kms_crypto_key.cell.id
       NICEDAY_QUEUE_PREFIX       = "${var.name}-"
       NICEDAY_ADMIN_EMAIL        = var.admin_email
@@ -17,6 +18,7 @@ locals {
     }
     ingest = {
       NICEDAY_DB_SECRET        = google_secret_manager_secret.db_url["api"].secret_id
+      NICEDAY_PATH_KEY_SECRET  = google_secret_manager_secret.path_key.secret_id
       NICEDAY_CLIENT_IP_HEADER = "X-Forwarded-For"
     }
     worker = {

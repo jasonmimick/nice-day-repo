@@ -190,11 +190,27 @@ resource "azurerm_key_vault_secret" "setup" {
   depends_on   = [azurerm_role_assignment.me_kv]
 }
 
+# Cell key for hashed report paths (NICEDAY_PATH_KEY_SECRET). Never rotate it:
+# stored path hashes would change.
+resource "random_password" "path_key" {
+  length  = 64
+  special = false
+}
+
+resource "azurerm_key_vault_secret" "path_key" {
+  name         = "path-key"
+  key_vault_id = azurerm_key_vault.this.id
+  value        = random_password.path_key.result
+  depends_on   = [azurerm_role_assignment.me_kv]
+}
+
 locals {
   secret_readers = {
     "api-db"         = { role = "api", secret = azurerm_key_vault_secret.db["api"].resource_versionless_id }
     "api-setup"      = { role = "api", secret = azurerm_key_vault_secret.setup.resource_versionless_id }
+    "api-path-key"   = { role = "api", secret = azurerm_key_vault_secret.path_key.resource_versionless_id }
     "ingest-db"      = { role = "ingest", secret = azurerm_key_vault_secret.db["api"].resource_versionless_id }
+    "ingest-path"    = { role = "ingest", secret = azurerm_key_vault_secret.path_key.resource_versionless_id }
     "worker-db"      = { role = "worker", secret = azurerm_key_vault_secret.db["worker"].resource_versionless_id }
     "retention-db"   = { role = "retention", secret = azurerm_key_vault_secret.db["retention"].resource_versionless_id }
     "migrate-owner"  = { role = "migrate", secret = azurerm_key_vault_secret.db["owner"].resource_versionless_id }

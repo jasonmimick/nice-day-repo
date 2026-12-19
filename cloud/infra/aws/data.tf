@@ -56,6 +56,13 @@ resource "random_password" "setup" {
   special = false
 }
 
+# Cell key for hashed report paths (NICEDAY_PATH_KEY_SECRET). Never rotate it:
+# stored path hashes would change.
+resource "random_password" "path_key" {
+  length  = 64
+  special = false
+}
+
 locals {
   logins = {
     owner     = "niceday_owner"
@@ -89,6 +96,18 @@ resource "aws_secretsmanager_secret" "setup_token" {
 resource "aws_secretsmanager_secret_version" "setup_token" {
   secret_id     = aws_secretsmanager_secret.setup_token.id
   secret_string = random_password.setup.result
+}
+
+resource "aws_secretsmanager_secret" "path_key" {
+  name_prefix             = "${var.name}/path-key-"
+  description             = "Cell key for hashed report paths. Never rotate it (stored hashes would change)."
+  kms_key_id              = aws_kms_key.cell.arn
+  recovery_window_in_days = 30
+}
+
+resource "aws_secretsmanager_secret_version" "path_key" {
+  secret_id     = aws_secretsmanager_secret.path_key.id
+  secret_string = random_password.path_key.result
 }
 
 # -------------------------------------------------------------- database

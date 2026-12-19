@@ -140,12 +140,16 @@ done
 g secrets versions access latest --secret "$name-db-owner" |
   sed -n 's|^postgres://niceday_owner:\([^@]*\)@.*|\1|p' | sql_user_password niceday_owner
 if secret_put "$name-setup-token" "$(rand)"; then echo "created $name-setup-token"; fi
+# Cell key for hashed report paths; created once, never rotated (hashes would change).
+if secret_put "$name-path-key" "$(openssl rand -hex 32)"; then echo "created $name-path-key"; fi
 grant_secret() { g secrets add-iam-policy-binding "$1" --member "serviceAccount:$(sa "$2")" --role roles/secretmanager.secretAccessor >/dev/null; }
 grant_secret "$name-db-api" api
 grant_secret "$name-db-api" ingest
 grant_secret "$name-db-worker" worker
 grant_secret "$name-db-retention" retention
 grant_secret "$name-setup-token" api
+grant_secret "$name-path-key" api
+grant_secret "$name-path-key" ingest
 for s in owner api worker retention; do grant_secret "$name-db-$s" migrate; done
 
 step "Pub/Sub"
@@ -199,9 +203,9 @@ svc() { # role env extra-flags...
     --service-account "$(sa "$role")" --set-cloudsql-instances "$conn" --cpu "$cpu" --memory "$mem" \
     --set-env-vars "$base,NICEDAY_ADDR=:8080,$env" "$@"
 }
-svc ingest "NICEDAY_DB_SECRET=$name-db-api,NICEDAY_CLIENT_IP_HEADER=X-Forwarded-For" \
+svc ingest "NICEDAY_DB_SECRET=$name-db-api,NICEDAY_PATH_KEY_SECRET=$name-path-key,NICEDAY_CLIENT_IP_HEADER=X-Forwarded-For" \
   --allow-unauthenticated --ingress all --min-instances "$min_web" --max-instances "$max_web"
-svc api "NICEDAY_DB_SECRET=$name-db-api,NICEDAY_SETUP_TOKEN_SECRET=$name-setup-token,NICEDAY_KMS_KEY=$key,NICEDAY_QUEUE_PREFIX=$name-,NICEDAY_ADMIN_EMAIL=$admin_email,NICEDAY_PUBLIC_URL=$(run_url api),NICEDAY_INGEST_URL=$(run_url ingest),NICEDAY_CLIENT_IP_HEADER=X-Forwarded-For" \
+svc api "NICEDAY_DB_SECRET=$name-db-api,NICEDAY_SETUP_TOKEN_SECRET=$name-setup-token,NICEDAY_PATH_KEY_SECRET=$name-path-key,NICEDAY_KMS_KEY=$key,NICEDAY_QUEUE_PREFIX=$name-,NICEDAY_ADMIN_EMAIL=$admin_email,NICEDAY_PUBLIC_URL=$(run_url api),NICEDAY_INGEST_URL=$(run_url ingest),NICEDAY_CLIENT_IP_HEADER=X-Forwarded-For" \
   --allow-unauthenticated --ingress all --min-instances "$min_web" --max-instances "$max_web"
 svc worker "NICEDAY_DB_SECRET=$name-db-worker,NICEDAY_KMS_KEY=$key,NICEDAY_AUDIT_BUCKET=$bucket,NICEDAY_QUEUE_PREFIX=$name-" \
   --no-allow-unauthenticated --ingress internal --min-instances 1 --max-instances 1 --no-cpu-throttling

@@ -197,6 +197,35 @@ resource "google_secret_manager_secret_iam_member" "setup" {
   member    = google_service_account.role["api"].member
 }
 
+# Cell key for hashed report paths (NICEDAY_PATH_KEY_SECRET). Never rotate it:
+# stored path hashes would change.
+resource "random_password" "path_key" {
+  length  = 64
+  special = false
+}
+
+resource "google_secret_manager_secret" "path_key" {
+  secret_id = "${var.name}-path-key"
+  replication {
+    user_managed {
+      replicas { location = var.region }
+    }
+  }
+  depends_on = [google_project_service.api]
+}
+
+resource "google_secret_manager_secret_version" "path_key" {
+  secret      = google_secret_manager_secret.path_key.id
+  secret_data = random_password.path_key.result
+}
+
+resource "google_secret_manager_secret_iam_member" "path_key" {
+  for_each  = toset(["api", "ingest"])
+  secret_id = google_secret_manager_secret.path_key.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.role[each.key].member
+}
+
 # -------------------------------------------------------------- Pub/Sub
 resource "google_pubsub_topic" "topic" {
   for_each                   = toset(local.topics)

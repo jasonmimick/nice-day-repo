@@ -3,16 +3,18 @@
 #   docker buildx build -f deploy/docker/Dockerfile --platform linux/amd64,linux/arm64 -t niceday-cloud .
 # Runs as the distroless nonroot user (65532). No shell, no package manager.
 
-ARG GO_VERSION=1.24
+ARG GO_VERSION=1.25
 ARG NODE_VERSION=22
 
-# Console (builder C). Skipped until web/package.json exists.
+# Console (builder C): static files only, nothing Node at runtime (C-1).
+# gen:api reads ../api/openapi.yaml, so the build sees api/ too.
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS web
 WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY api/ /src/api/
 COPY web/ ./
-RUN if [ -f package.json ]; then \
-      npm ci --ignore-scripts --no-audit --no-fund && npm run build; \
-    else mkdir -p dist; fi
+RUN npm run build && test -f dist/index.html
 
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS build
 ARG TARGETOS TARGETARCH
