@@ -99,7 +99,7 @@ func (r redactor) item(it Item) (Item, []byte) {
 	switch r.mode {
 	case PathHashed:
 		it.Reason = r.reason(it.Reason, it)
-		it.Path, it.Repo = base(it.Path), base(it.Repo)
+		it.Path, it.Repo, it.Admin = base(it.Path), base(it.Repo), base(it.Admin)
 	case PathNone:
 		it.Reason = r.reason(it.Reason, it)
 		it.Path, it.Repo, it.Branch, it.SHA, it.Admin = "", "", "", "", ""
