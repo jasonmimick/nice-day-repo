@@ -1,0 +1,238 @@
+#!/bin/sh
+# niceday-hook: small glue that agent harnesses and terminal multiplexers call
+# instead of deleting things themselves. POSIX sh, no dependencies beyond niceday
+# (jq is used when present).
+#
+#   niceday-hook claim <path> --by <tool> [--ttl 24h] [--worktree]
+#       Record that <tool> is using <path>. A live claim by another owner is left
+#       alone, so a longer claim made by a person or another tool is never
+#       shortened or taken over.
+#   niceday-hook done <path> --by <tool> [--worktree]
+#       Record that <tool> has finished with <path>, but only if <tool> holds the
+#       live claim on it. A claim by anyone else is never marked done.
+#   --worktree: use the top folder of the linked git worktree that <path> is in,
+#       and do nothing if it is not in one (a main checkout, $HOME). Use it when
+#       the path is just "where the terminal is": a claim covers everything
+#       under its path, so claiming a broad folder would keep too much.
+#   niceday-hook scan [folder]
+#       Show what niceday would tow or send to review (read-only), then wait for
+#       Enter so a popup does not vanish. The folder defaults to $NICEDAY_FOLDER,
+#       then the current folder; "-" means the roots in ~/.niceday/config.json.
+#   niceday-hook tow [folder]
+#       Show what would be towed, ask y/N on the terminal, and only on "y" run
+#       `niceday tow <folder> --yes`. Towed items go to the reversible impound lot
+#       (~/.niceday/lot); `niceday release <id>` puts one back.
+#
+# What it never does: delete anything, run `niceday crush`, pass --yes without a
+# typed "y", or touch a claim owned by someone else.
+#
+# claim and done always exit 0 and print nothing (set NICEDAY_HOOK_VERBOSE=1 to
+# see why something was skipped), so a hook can never break the tool calling it.
+#
+# This file is copied to integrations/herdr/bin/niceday-hook; keep the two the
+# same (integrations/test/run.sh checks).
+
+unset CDPATH
+
+say() { [ -n "${NICEDAY_HOOK_VERBOSE:-}" ] && printf 'niceday-hook: %s\n' "$*" >&2; return 0; }
+
+# find_niceday prints the niceday binary. install.sh puts it in ~/.local/bin (or
+# $NICEDAY_BIN), which is often not on the PATH a GUI app or a plugin gets.
+find_niceday() {
+  for _nd in "${NICEDAY:-}" "${NICEDAY_BIN:+$NICEDAY_BIN/niceday}"; do
+    if [ -n "$_nd" ] && [ -x "$_nd" ] && [ -f "$_nd" ]; then
+      printf '%s\n' "$_nd"
+      return 0
+    fi
+  done
+  if command -v niceday >/dev/null 2>&1; then
+    command -v niceday
+    return 0
+  fi
+  for _nd in "$HOME/.local/bin/niceday" /usr/local/bin/niceday /opt/homebrew/bin/niceday; do
+    if [ -x "$_nd" ] && [ -f "$_nd" ]; then
+      printf '%s\n' "$_nd"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# resolve PATH prints PATH as an absolute path with symlinks resolved, the form
+# niceday stores claims under. Fails for a missing path or one with a control
+# character.
+resolve() {
+  case $1 in *[[:cntrl:]]*) return 1 ;; esac
+  if [ -d "$1" ]; then
+    _r=$(cd -- "$1" 2>/dev/null && pwd -P) || return 1
+  elif [ -e "$1" ]; then
+    _d=$(dirname -- "$1") && _b=$(basename -- "$1") || return 1
+    _d=$(cd -- "$_d" 2>/dev/null && pwd -P) || return 1
+    case $_d in /) _r="/$_b" ;; *) _r="$_d/$_b" ;; esac
+  else
+    return 1
+  fi
+  case $_r in /*) printf '%s\n' "$_r" ;; *) return 1 ;; esac
+}
+
+# worktree_root DIR prints the top folder of the linked worktree (git worktree
+# add) that DIR is in, and fails for a main checkout, a submodule, a bare repo or
+# a folder outside git. rev-parse does not touch the index.
+worktree_root() {
+  _dir=$1
+  [ -f "$_dir" ] && _dir=$(dirname -- "$_dir")
+  [ -d "$_dir" ] || return 1
+  command -v git >/dev/null 2>&1 || return 1
+  _top=$(GIT_OPTIONAL_LOCKS=0 git -C "$_dir" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [ -f "$_top/.git" ] || return 1
+  _gd=$(GIT_OPTIONAL_LOCKS=0 git -C "$_top" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+  _cd=$(GIT_OPTIONAL_LOCKS=0 git -C "$_top" rev-parse --git-common-dir 2>/dev/null) || return 1
+  _cd=$(cd "$_top" 2>/dev/null && cd -- "$_cd" 2>/dev/null && pwd -P) || return 1
+  _gd=$(cd -- "$_gd" 2>/dev/null && pwd -P) || return 1
+  case $_gd in "$_cd"/worktrees/*) ;; *) return 1 ;; esac
+  resolve "$_top"
+}
+
+# target prints the path to claim or mark done: OPT_PATH resolved, or with
+# --worktree the root of its linked worktree.
+target() {
+  _t=$(resolve "$OPT_PATH") || { say "no such path: $OPT_PATH"; return 1; }
+  if [ -n "$OPT_WT" ]; then
+    _t=$(worktree_root "$_t") || { say "not in a linked worktree: $OPT_PATH"; return 1; }
+  fi
+  printf '%s\n' "$_t"
+}
+
+# claim_state ND PATH prints "<by><TAB><state>" for the live claim record on
+# exactly PATH, or nothing if there is none. Fails when the claims cannot be read
+# or PATH cannot be matched reliably; callers then change nothing.
+claim_state() {
+  _out=$("$1" claims --json 2>/dev/null) || return 1
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$_out" |
+      jq -r --arg p "$2" '.[] | select(.path == $p) | "\(.by)\t\(.state)"' 2>/dev/null
+    return
+  fi
+  # Without jq, read niceday's indented JSON line by line. Only paths that JSON
+  # writes unescaped can be matched; for any other the answer is unknown.
+  case $2 in *[[:cntrl:]\"\\\<\>\&]*) return 1 ;; esac
+  printf '%s\n' "$_out" | awk -v p="$2" '
+    function val(s) { sub(/^[ \t]*"[a-z]+": "/, "", s); sub(/",?[ \t]*$/, "", s); return s }
+    /^[ \t]*"path": "/  { m = (val($0) == p); by = ""; next }
+    m && /^[ \t]*"by": "/    { by = val($0); next }
+    m && /^[ \t]*"state": "/ { print by "\t" val($0); m = 0 }
+  '
+}
+
+# parse_opts sets OPT_PATH, OPT_BY and OPT_TTL from "<path> --by X --ttl D".
+parse_opts() {
+  OPT_PATH='' OPT_BY='' OPT_TTL=24h OPT_WT=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --by) OPT_BY=${2:-}; shift 2 || return 1 ;;
+      --by=*) OPT_BY=${1#--by=}; shift ;;
+      --ttl) OPT_TTL=${2:-}; shift 2 || return 1 ;;
+      --ttl=*) OPT_TTL=${1#--ttl=}; shift ;;
+      --worktree) OPT_WT=1; shift ;;
+      --) shift; [ $# -gt 0 ] && { OPT_PATH=$1; shift; } ;;
+      -*) return 1 ;;
+      *) [ -z "$OPT_PATH" ] || return 1; OPT_PATH=$1; shift ;;
+    esac
+  done
+  [ -n "$OPT_PATH" ] && [ -n "$OPT_BY" ]
+}
+
+do_claim() {
+  parse_opts "$@" || { say "usage: claim <path> --by <tool> [--ttl 24h] [--worktree]"; return 0; }
+  nd=$(find_niceday) || { say "niceday not found"; return 0; }
+  p=$(target) || return 0
+  st=$(claim_state "$nd" "$p") || { say "claims unreadable; not claiming"; return 0; }
+  case $st in
+    "" | "$OPT_BY	claimed" | *"	done") ;;
+    *) say "claimed by someone else, left alone: $st"; return 0 ;;
+  esac
+  "$nd" claim "$p" --by "$OPT_BY" --ttl "$OPT_TTL" >/dev/null 2>&1 || say "claim failed: $p"
+  return 0
+}
+
+do_done() {
+  parse_opts "$@" || { say "usage: done <path> --by <tool> [--worktree]"; return 0; }
+  nd=$(find_niceday) || { say "niceday not found"; return 0; }
+  # A path that is already gone (removed by git worktree remove) has nothing left
+  # to clean up; its claim lapses on its own.
+  p=$(target) || return 0
+  st=$(claim_state "$nd" "$p") || { say "claims unreadable; not marking done"; return 0; }
+  [ "$st" = "$OPT_BY	claimed" ] || { say "not our live claim, left alone: ${st:-none}"; return 0; }
+  "$nd" "done" "$p" --by "$OPT_BY" >/dev/null 2>&1 || say "done failed: $p"
+  return 0
+}
+
+# pause waits for Enter on the terminal, so a popup or pane stays readable.
+pause() {
+  [ -n "${NICEDAY_HOOK_NO_PAUSE:-}" ] && return 0
+  printf '\npress Enter to close '
+  read -r _ <"${NICEDAY_HOOK_TTY:-/dev/tty}" 2>/dev/null || read -r _ || true
+}
+
+# folder_arg [FOLDER] prints the folder to scan: FOLDER, else $NICEDAY_FOLDER,
+# else the current folder. The value "-" means the "roots" in
+# ~/.niceday/config.json (niceday's own default, with no folder argument); it
+# prints nothing and the scan runs from $HOME.
+folder_arg() {
+  _f=${1:-${NICEDAY_FOLDER:-${PWD:-.}}}
+  [ "$_f" = - ] && return 0
+  resolve "$_f" || { printf 'niceday-hook: no such folder: %s\n' "$_f" >&2; return 1; }
+}
+
+do_scan() {
+  nd=$(find_niceday) || { echo "niceday is not installed: https://github.com/jasonmimick/nice-day-repo"; pause; return 1; }
+  f=$(folder_arg "${1:-}") || { pause; return 1; }
+  [ -n "$f" ] || cd "$HOME" || { pause; return 1; }
+  printf 'niceday scan %s (read-only)\n\n' "${f:-(config roots)}"
+  "$nd" scan ${f:+"$f"}
+  rc=$?
+  pause
+  return $rc
+}
+
+do_tow() {
+  nd=$(find_niceday) || { echo "niceday is not installed: https://github.com/jasonmimick/nice-day-repo"; pause; return 1; }
+  f=$(folder_arg "${1:-}") || { pause; return 1; }
+  [ -n "$f" ] || cd "$HOME" || { pause; return 1; }
+  printf 'niceday tow %s (dry run)\n\n' "${f:-(config roots)}"
+  "$nd" tow ${f:+"$f"} || { pause; return 1; }
+  n=$("$nd" scan --json ${f:+"$f"} 2>/dev/null | grep -c '"verdict": "tow"')
+  if [ "${n:-0}" -eq 0 ]; then
+    pause
+    return 0
+  fi
+  printf '\nMove %s item(s) to the impound lot? Each is checked again first; release puts one back. [y/N] ' "$n"
+  ans=
+  read -r ans <"${NICEDAY_HOOK_TTY:-/dev/tty}" 2>/dev/null || read -r ans || ans=
+  case $ans in
+    y | Y | yes | YES)
+      "$nd" tow ${f:+"$f"} --yes
+      rc=$?
+      printf '\nUndo with: niceday lot, then niceday release <id>\n'
+      ;;
+    *)
+      echo "Nothing moved."
+      rc=0
+      ;;
+  esac
+  pause
+  return $rc
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case $cmd in
+  claim) do_claim "$@"; exit 0 ;;
+  done) do_done "$@"; exit 0 ;;
+  scan) do_scan "$@" ;;
+  tow) do_tow "$@" ;;
+  *)
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+    exit 2
+    ;;
+esac

@@ -1,0 +1,54 @@
+id = "niceday"
+name = "Nice Day Repo"
+version = "0.1.0"
+# The plugin was written against the Herdr v0.9.5 docs (popup panes, the
+# worktree.* and workspace.closed events, `plugin pane open --env`). Older
+# versions may work but are untested.
+min_herdr_version = "0.9.5"
+description = "Clean up after coding agents: scan for abandoned worktrees, tow them to a reversible lot after asking, and claim worktrees while Herdr has them open."
+platforms = ["linux", "macos"]
+
+# Read-only: opens a popup with `niceday scan` for the focused pane's folder.
+[[actions]]
+id = "scan"
+title = "niceday: scan for leftovers"
+command = ["sh", "bin/open.sh", "scan"]
+
+# Opens a popup that shows the dry run and asks y/N before `niceday tow --yes`.
+[[actions]]
+id = "tow"
+title = "niceday: tow leftovers to the lot (asks first)"
+command = ["sh", "bin/open.sh", "tow"]
+
+[[panes]]
+id = "scan"
+title = "niceday scan"
+placement = "popup"
+width = "90%"
+height = "80%"
+command = ["sh", "bin/niceday-hook", "scan"]
+
+[[panes]]
+id = "tow"
+title = "niceday tow"
+placement = "popup"
+width = "90%"
+height = "80%"
+command = ["sh", "bin/niceday-hook", "tow"]
+
+# Claim a worktree for 24 hours when Herdr creates or opens it, so niceday keeps
+# it while it is in use. A claim by another owner is left alone.
+[[events]]
+on = "worktree.created"
+command = ["sh", "bin/herdr-event.sh"]
+
+[[events]]
+on = "worktree.opened"
+command = ["sh", "bin/herdr-event.sh"]
+
+# Mark the worktree done when its workspace closes, but only if this plugin
+# holds the live claim. Done never deletes anything: niceday may tow the folder
+# after 1 hour idle if every safety check passes, and the tow is reversible.
+[[events]]
+on = "workspace.closed"
+command = ["sh", "bin/herdr-event.sh"]

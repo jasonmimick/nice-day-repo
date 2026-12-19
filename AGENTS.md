@@ -7,7 +7,7 @@ fleet node and the fleet server.
 
 Read [docs/DESIGN.md](docs/DESIGN.md) before changing a verdict rule.
 [docs/DESIGN-integrations.md](docs/DESIGN-integrations.md) is the plan for MCP and
-product integrations; claims and the MCP server are built, the adapters are not.
+product integrations; its Adapters table says which adapters are built.
 
 ## Layout (`cmd/niceday/`)
 
@@ -28,6 +28,9 @@ Outside `cmd/niceday/`:
   CwdChanged and SessionEnd hooks in POSIX sh; shared logic in `scripts/lib.sh`).
   Check with `claude plugin validate --strict .` and `sh -n` on every script. Hooks
   must exit 0, print nothing, and never replace or mark done a claim by another owner
+- `integrations/`: thin adapters (Herdr plugin, Rex Lua, tmux, Zellij) around
+  `integrations/hooks/niceday-hook`; `herdr/bin/niceday-hook` must stay a copy of it.
+  Test with `NICEDAY=<built binary> sh integrations/test/run.sh`
 
 ## Commands
 
