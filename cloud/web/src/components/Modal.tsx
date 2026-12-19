@@ -78,10 +78,10 @@ export function ConfirmDialog({
   onCancel: () => void
 }) {
   return (
-    <Modal title={title} onClose={onCancel}>
+    <Modal title={title} onClose={busy ? () => {} : onCancel}>
       <div className="modal-body">{children}</div>
       <div className="modal-actions">
-        <button type="button" className="btn" onClick={onCancel} data-autofocus>
+        <button type="button" className="btn" onClick={onCancel} disabled={busy} data-autofocus>
           Cancel
         </button>
         <button type="button" className={danger ? 'btn btn-danger' : 'btn btn-primary'} onClick={onConfirm} disabled={busy || disabled}>

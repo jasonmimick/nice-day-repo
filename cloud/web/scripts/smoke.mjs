@@ -82,11 +82,13 @@ try {
     page.on('pageerror', (e) => errors.push(String(e)))
     await page.request.get(base + '/__mock/reset').catch(() => {})
 
-    const check = async (name) => {
+    // Modal states are shot at the viewport (what a phone shows); a full-page
+    // shot of a fixed overlay puts the sticky header in the middle of the image.
+    const check = async (name, { viewportOnly = false } = {}) => {
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
       if (overflow > 1) failures.push(`${tag}/${name}: horizontal overflow ${overflow}px`)
       if (errors.length) failures.push(`${tag}/${name}: ${errors.splice(0).join(' | ')}`)
-      if (shots) await page.screenshot({ path: join(root, 'screenshots', `${name}-${w}.png`), fullPage: true })
+      if (shots) await page.screenshot({ path: join(root, 'screenshots', `${name}-${w}.png`), fullPage: !viewportOnly })
     }
 
     for (const [name, path] of pages) {
@@ -111,7 +113,7 @@ try {
     await page.getByRole('radio', { name: /^Tow/ }).check()
     await page.getByRole('button', { name: 'Save policy' }).click()
     await page.getByRole('dialog').waitFor()
-    await check('tow-confirm')
+    await check('tow-confirm', { viewportOnly: true })
     await page.getByRole('button', { name: 'Cancel' }).click()
 
     await page.goto(base + '/api-keys', { waitUntil: 'networkidle' })

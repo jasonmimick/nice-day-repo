@@ -103,12 +103,12 @@ export function PolicyEditor({ kind, scope, saved, orgDefault, forceObserve, can
       {configuredTow && (
         <div className={`offswitch ${forceObserve ? 'offswitch-braked' : ''}`} role="status">
           <p>
-            <strong>Tow is on for {scope}.</strong>{' '}
+            <strong>Tow is on for {scope}{savedMode === 'tow' ? '' : ' (inherited from the org default)'}.</strong>{' '}
             {forceObserve
               ? 'The org emergency brake is on, so every node is held to observe anyway.'
               : 'Nodes with --allow-tow are towing.'}
           </p>
-          {canEdit && savedMode === 'tow' && (
+          {canEdit && (
             <button type="button" className="btn btn-danger btn-big" onClick={switchToObserve} disabled={busy}>
               Switch to observe now
             </button>

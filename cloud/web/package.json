@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "gen:api": "openapi-typescript ../api/openapi.yaml --empty-objects-unknown -o src/api/schema.d.ts",
-    "gen:check": "openapi-typescript ../api/openapi.yaml --empty-objects-unknown -o /tmp/niceday-schema.d.ts && diff -q /tmp/niceday-schema.d.ts src/api/schema.d.ts",
+    "gen:check": "openapi-typescript ../api/openapi.yaml --empty-objects-unknown -o node_modules/.cache/niceday-schema.d.ts && diff -q node_modules/.cache/niceday-schema.d.ts src/api/schema.d.ts",
     "dev": "vite",
     "dev:mock": "vite --mode mock",
     "build": "tsc -b && vite build",

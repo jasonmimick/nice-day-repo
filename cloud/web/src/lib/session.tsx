@@ -27,7 +27,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       .then((m) => {
         if (!live) return
         api.setCsrf(m.csrf)
-        setMe(m)
+        // Keep the CSRF value only inside the API client, not in React state
+        // (context values are visible to React DevTools and any component).
+        const { csrf: _csrf, ...rest } = m
+        void _csrf
+        setMe(rest)
         setStatus('signed_in')
       })
       .catch((e: unknown) => {

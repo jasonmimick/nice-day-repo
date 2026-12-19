@@ -58,6 +58,14 @@ describe('PolicyEditor tow confirmation', () => {
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ mode: 'observe' }))
   })
 
+  it('fleet inheriting tow from the org still gets the off switch, which overrides to observe', async () => {
+    const { onSave, user } = setup({ kind: 'fleet', scope: 'fleet ci', saved: {}, orgDefault: tow })
+    expect(screen.getByText(/inherited from the org default/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Switch to observe now' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ mode: 'observe' }))
+  })
+
   it('fleet: switching from inherit to tow when the org default is observe asks first', async () => {
     const { onSave, user } = setup({ kind: 'fleet', scope: 'fleet ci', saved: {}, orgDefault: observe })
     expect(screen.getByRole('radio', { name: /^Inherit/ })).toBeChecked()
