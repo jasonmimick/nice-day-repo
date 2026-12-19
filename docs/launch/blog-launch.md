@@ -170,6 +170,12 @@ binary runs as a server and as a node.
 - Every tow, crush, policy change and token change is written to an audit log
   on the server.
 
+For a machine nobody watches, `niceday daemon` scans on a schedule and only
+proposes tows. A person approves each one with `niceday ctl approve <id>` or a
+button on the server's dashboard, and the daemon checks the item again before it
+moves. The server only ever sends a proposal ID and "approve" or "deny", never a
+path.
+
 The test suite runs 1,000 simulated nodes reporting at once. It is early
 software. Start in observe mode.
 
@@ -180,13 +186,13 @@ software. Start in observe mode.
 - Remote branches and pull requests are not touched.
 - The fleet server keeps state in JSON files, in one process, with one admin
   token. Node tokens don't expire until revoked.
-- Changes hidden from `git status` (`--skip-worktree`) are not seen.
 
 ## What's next
 
 - Integrations with more harnesses and worktree managers, so cleanup happens
   when work ends, not when a timer runs out
-- A Herdr plugin
+- Running the Herdr and Rex adapters inside the real products (they are built
+  to the docs and tested with stand-ins)
 - An MCP App view of the scan, with checkboxes
 - Support for more agents, mostly from your PRs
 

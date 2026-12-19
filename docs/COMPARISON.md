@@ -3,10 +3,10 @@
 As of 2026-12-18. Facts only, each with a source. Other tools change often; if
 something here is out of date, please open an issue or a PR.
 
-Nice Day Repo facts below match its current code: agent-home scanning,
-claims, the MCP server and per-node fleet tokens are built. The Claude Code plugin is still being added;
-the README says how to install it once it lands. The safety rules are listed in
-full in [SAFETY.md](SAFETY.md).
+Nice Day Repo facts below match its code as of v0.2.0: agent-home scanning,
+claims, the MCP server, the Claude Code plugin, a headless daemon with approvals,
+and per-node fleet tokens are built. The safety rules are listed in full in
+[SAFETY.md](SAFETY.md).
 
 ## Summary
 
@@ -91,7 +91,7 @@ squash merges yet, so those branches are kept.
 - Squash-merged branches are not detected as merged.
 - Remote branches and pull requests are not cleaned up.
 - The fleet server is one process with JSON state and one admin token. Nodes
-  have their own revocable tokens; there is no SSO or mutual TLS.
+  and approvers have their own revocable tokens; there is no SSO or mutual TLS.
 
 ## Sources
 

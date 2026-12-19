@@ -108,7 +108,7 @@ inside the product), **sketch** (design only).
 | Product | What its docs offer | Our package | Confidence | Status |
 |---|---|---|---|---|
 | Any harness | - | `integrations/hooks/niceday-hook`: claim on create, done instead of `rm -rf`, with owner checks | High | built |
-| Claude Code | Plugins with MCP servers, skills and hooks | Plugin: MCP server, `/niceday` skill, `SessionStart` claims, `SessionEnd` marks done | High | built |
+| Claude Code | Plugins with MCP servers, skills and hooks | Plugin: MCP server, `/niceday` skill, `SessionStart` and `CwdChanged` claim the linked worktree, `SessionEnd` marks done | High | built |
 | Claude app view | MCP Apps: interactive HTML shown in the chat | Scan results with checkboxes, and a shareable receipt | Medium | sketch |
 | Herdr | `herdr-plugin.toml` with actions, panes and events; can run programs | `integrations/herdr`: scan and tow popups, claim on `worktree.created`/`worktree.opened`, done on `workspace.closed` | High | built, unverified (event field names) |
 | Kiro and Kiro Crew | MCP servers, skills and hooks; Crew also has apps and scheduling | MCP server and skill first; a Crew app later | Medium | sketch |

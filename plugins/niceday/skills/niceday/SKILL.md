@@ -57,6 +57,10 @@ Add `--agents` to also look in the folders where Claude Code, Cursor and Codex k
 their own worktrees, if the user asks about agent worktrees in general or about
 disk space across projects.
 
+The scan also lists agent temp folders outside the folder, such as
+`/tmp/claude-<uid>/<project>/<session>`, and `niceday tow` moves those too. Show
+them in the list you ask about.
+
 Each item has `kind` (worktree, ghost, branch, temp, junk), `path`, `bytes`,
 `last_used`, `verdict` and `reason`. Explain them in plain words, grouped by verdict:
 
@@ -76,7 +80,7 @@ only means only those.
 
 ## 4. Tow
 
-For all `tow` items in the folder:
+For all `tow` items in the scan:
 
 ```sh
 niceday tow "<folder>" --yes

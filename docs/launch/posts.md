@@ -1,7 +1,7 @@
 # Launch posts
 
 Ready to paste. Check the ship gate in [GTM.md](GTM.md) first: `v0.2.0` must
-be tagged, and plugin lines stay only if the plugin is on `main`.
+be tagged, so the installer delivers claims, MCP, `--agents` and the daemon.
 
 Repo: https://github.com/jasonmimick/nice-day-repo
 
@@ -287,6 +287,8 @@ What matters for a team:
   Nodes only observe until you turn towing on. Each node has its
   own revocable token, the server speaks TLS, and every tow is
   written to an audit log.
+- Unattended machines can run a daemon that only proposes tows; a
+  person approves each one from a phone-sized dashboard.
 
 It is early software. Start in observe mode.
 

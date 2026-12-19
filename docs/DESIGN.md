@@ -103,14 +103,16 @@ Each node fetches policy, scans, optionally tows, and posts a summary.
   data folder and holds only SHA-256 hashes. The server checks its content on each
   node request and reloads it when it changes, so revocation needs no restart. If the
   file cannot be read or parsed, every node token is rejected until it is fixed.
-- A node token can only read policy and post a report. The server takes the node name
+- A node token can only read policy, read its own node's directives (pause flag and
+  decisions) and post a report. The server takes the node name
   from the token; a report that names another node is rejected. A stolen node token
   can therefore misreport one node, but cannot change policy, read other nodes'
   reports, or speak for other nodes.
 - Tokens are compared as SHA-256 hashes in constant time. A node token has the form
   `ndt_<id>_<secret>`; the id selects the record, the secret is what is checked.
-- `audit.jsonl` records who acted (`"by"`: the node name, or `"admin"`) for every
-  tow and crush, policy change, and token added or revoked.
+- `audit.jsonl` records who acted (`"by"`: the node name, `"admin"` or
+  `"approver:<name>"`) for every tow and crush, policy change, token added or revoked,
+  and approve, deny, pause and resume.
 - `serve --tls-cert --tls-key` serves HTTPS (TLS 1.2 or later). `node --ca-cert`
   trusts only the CAs in the given file, for a private CA. Serving plain HTTP on a
   non-loopback address prints a warning but is allowed, because a proxy may
@@ -129,7 +131,7 @@ on a dev machine, CI runner or agent box. It works with no server.
 
 | Setting | Tows | Crushes |
 |---|---|---|
-| default | only approved proposals | never |
+| default | only approved proposals | never; with `--crush`, entries past `lot_days` (not while paused) |
 | `--auto-tow` (no server) | every tow verdict, like `tow --yes` | entries past `lot_days` |
 | `--server` with policy `tow` and `--allow-tow` | every tow verdict, like `node` | entries past `lot_days` |
 | paused (locally or by the server) | nothing | nothing |
@@ -267,5 +269,6 @@ none of them tows.
 ## Open questions
 
 - Should remote branch cleanup be a GitHub App?
-- Should agents register ownership when they start, so that abandonment is known
-  instead of inferred from idle time?
+- Claims (`claim`, `done`) let agents register ownership, so abandonment can be known
+  instead of inferred. How many harnesses adopt them decides whether idle time can
+  matter less.

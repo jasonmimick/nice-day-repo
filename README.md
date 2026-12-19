@@ -104,7 +104,8 @@ niceday claims            # list claims
 ```
 
 Add `--agents` to `scan` and `tow` to also look where Claude Code, Cursor and Codex
-keep worktrees.
+keep worktrees. Both also check agent temp folders such as
+`/tmp/claude-<uid>/<project>/<session>`, whichever folder you name.
 
 Without `--yes`, `tow` and `crush` only show what they would do. Disk space is freed
 when items are crushed, not when they are towed.
@@ -113,6 +114,7 @@ when items are crushed, not when they are towed.
 
 - Anything with uncommitted changes, or a rebase, merge or bisect in progress
 - Commits that are on no branch
+- Worktrees with files hidden from `git status` (assume-unchanged, skip-worktree)
 - Worktrees with ignored files it doesn't recognise as build output, such as `.env`
 - Anything used recently, or that a running process has as its working directory
 - Anything claimed by an agent, including folders with a claimed path inside
@@ -123,6 +125,21 @@ when items are crushed, not when they are towed.
 
 If running processes or the claims can't be read, nothing is towed. Every item is
 checked again just before it moves. The full model is in [docs/SAFETY.md](docs/SAFETY.md).
+
+## Run it unattended
+
+```sh
+niceday daemon ~/code      # scans hourly, only proposes
+niceday ctl proposals      # what it wants to tow
+niceday ctl approve <id>   # tow one, checked again first
+niceday ctl pause          # observe only
+```
+
+The daemon tows only what you approve, unless started with `--auto-tow` (or with
+`--server`, `--allow-tow` and a fleet policy of tow). It crushes only in those
+modes or with `--crush`, and never while paused. `niceday daemon install ~/code`
+writes a launchd agent or systemd user unit and prints how to start it; it never
+starts it. Logs go to `~/.niceday/daemon.log`.
 
 ## Fleet
 
@@ -158,6 +175,9 @@ curl -X PUT https://fleet.example:8484/v1/policy \
 - Every tow, crush, policy change and token change is written to `audit.jsonl`.
 - Open the server URL in a browser and sign in with any username and the admin
   token as the password. Use `node --ca-cert` for a private CA.
+- A daemon started with `--server` reports its proposals; a person with an
+  approver token (`niceday token add <name> --role approver`) approves or denies
+  them on the dashboard. The server sends only proposal IDs, never paths.
 
 It is early software: one server process with JSON state. Start in observe mode.
 

@@ -364,7 +364,10 @@ review   worktree  cursor  11 MB   ~/c/app-ag-9
         <code>--allow-tow</code>.</li>
       <li>Each node has its own token that can only report for that node, and can be
         revoked without a restart. The server speaks HTTPS.</li>
-      <li>Every tow, crush, policy change and token change is written to an audit log.</li>
+      <li>On a machine nobody watches, <code>niceday daemon</code> only proposes tows.
+        A person approves each one from the dashboard, on a phone if need be. The
+        server sends only proposal IDs, never paths.</li>
+      <li>Every tow, crush, policy change, token change and approval is written to an audit log.</li>
     </ul>
     <p class="note">Early software. Start in observe mode.</p>
   </section>

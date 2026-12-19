@@ -22,24 +22,24 @@ session is the win.
 
 ## Ship gate: check before any public post
 
-Status on `ws/docs`, 2026-12-18. Built and merged into this branch: claims (`claim`, `done`,
-`claims`), `niceday mcp` (no crush tool), agent homes (`--agents`: Claude Code,
-Cursor and Codex worktree folders, labeled by agent), per-node fleet tokens
-(`niceday token add|list|revoke`) and TLS (`serve --tls-cert/--tls-key`,
-`node --ca-cert`). The README and [SAFETY.md](../SAFETY.md) describe them.
+Status on `ws/final`, 2026-12-19. Built and merged into this branch: claims (`claim`,
+`done`, `claims`, with `--if-free` and `--if-owner`), `niceday mcp` (no crush tool),
+agent homes (`--agents`: Claude Code, Cursor and Codex worktree folders, labeled by
+agent), the Claude Code plugin and marketplace, the headless daemon with approvals
+(`daemon`, `ctl`, approver tokens), integrations (generic hook, Herdr, Rex, tmux,
+Zellij), per-node fleet tokens and TLS. The README and [SAFETY.md](../SAFETY.md)
+describe them. Release notes and the pre-tag checklist are in
+[RELEASE-v0.2.0.md](../RELEASE-v0.2.0.md).
 
 Still open:
 
+- [ ] **Merge `ws/final` to `main`.** The install line, the plugin marketplace and
+      the Pages site all read `main`.
 - [ ] **Release v0.2.0.** The latest tag is `v0.1.0`, which has none of the
       features above. `install.sh` downloads the latest release, so until
       `v0.2.0` is tagged, the paste-in prompt installs a binary without
-      `--agents`, `claim`, `done` or `mcp`. **JASON** tags it from `main`.
-- [ ] **Claude Code plugin** merged to `main`. It is being built on another
-      branch. Until it lands, cut plugin lines from the posts or say "coming".
-      The install commands live in one place, the README section "Let your
-      agent call it"; correct them there if they change.
-- [ ] `docs/` changes from `ws/docs` merged to `main`, so the README, site
-      and posts agree.
+      `--agents`, `claim`, `done`, `mcp` or `daemon`, and the plugin's hooks do
+      nothing. **JASON** tags it from `main`.
 
 ## Audience
 
@@ -129,14 +129,14 @@ their users get, and offer to write the integration.
 
 | Target | Integration ask | Status |
 |---|---|---|
-| Claude Code | List the niceday plugin in the plugin directory. Plugin calls `claim` on `SessionStart` and `done` on `SessionEnd`. | Plugin in progress |
+| Claude Code | List the niceday plugin in the plugin directory. Plugin calls `claim` on `SessionStart` and `done` on `SessionEnd`. | Plugin built; submit |
 | Codex (CLI and app) | Call `niceday done <worktree>` when a chat is archived, before the app's own deletion; or document niceday as an MCP server in Codex config. | Ask |
 | Cursor | Call `niceday done` when an agent is archived, instead of deleting the worktree at once; or list `niceday mcp` in Cursor's MCP directory. | Ask |
 | Conductor | Call `niceday claim` when a workspace is created and `niceday done` when it is archived. | Ask |
 | Sculptor | Same claim/done pair around each agent container's worktree. | Ask |
 | Worktrunk (`wt`) | Offer niceday as an optional `pre-remove` hook or a `--tow` mode, so removal can be undone. | Ask |
 | gtr (git-worktree-runner) | Offer `git gtr clean --tow` that hands items to `niceday tow` instead of removing them. | Ask |
-| Herdr | Plugin with a scan pane and tow action; add the `herdr-plugin` GitHub topic. | Planned |
+| Herdr | Plugin with a scan pane and tow action; add the `herdr-plugin` GitHub topic. | Built (`integrations/herdr`); run in a real Herdr |
 | Other MCP clients | Publish `niceday mcp` to MCP registries (see below). | Ask |
 
 What we offer every harness: one binary, standard library only, Apache-2.0,
@@ -265,4 +265,5 @@ These need Jason's accounts or decisions. Nothing in this branch does them.
 - [ ] **JASON:** Submit the Claude Code plugin and MCP registry entries.
 - [ ] **JASON:** Open the awesome-list PRs.
 - [ ] **JASON:** Send the harness integration asks.
-- [ ] **JASON:** Add the `herdr-plugin` topic once a Herdr plugin exists.
+- [ ] **JASON:** Add the `herdr-plugin` topic once the Herdr plugin has run in a
+      real Herdr.

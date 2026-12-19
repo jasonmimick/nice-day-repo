@@ -10,7 +10,7 @@ not delete them yourself. Make two calls instead:
 
 That is the whole integration. niceday keeps a claimed path (for 24 hours by
 default; claim again to renew), and once it is done tows it after 1 hour idle, only
-if nothing would be lost: uncommitted changes, unpushed commits, ignored files such
+if nothing would be lost: uncommitted changes, commits on no branch, ignored files such
 as `.env`, a running process inside, or a lock all keep it or send it to review.
 A tow is a move to `~/.niceday/lot`, and `niceday release <id>` undoes it.
 

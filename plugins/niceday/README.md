@@ -49,8 +49,8 @@ install line above.
 - **SessionEnd hook**: runs `niceday done <worktree>` for the worktree that session
   claimed, unless another Claude Code session still works in it or someone else has
   claimed it since. Done means the worktree may be towed after 1 hour idle instead
-  of the usual idle time, and only if every other check passes (clean, pushed,
-  nothing running in it).
+  of the usual idle time, and only if every other check passes (no uncommitted
+  changes, commits on a branch, nothing running in it).
 
 The hooks look for `niceday` on `PATH`, then in `$NICEDAY_BIN` and
 `~/.local/bin`. They check ownership inside niceday (`claim --if-free`,
