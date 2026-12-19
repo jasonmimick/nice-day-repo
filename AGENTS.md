@@ -18,8 +18,15 @@ product integrations; claims and the MCP server are built, the adapters are not.
 - `lot.go`: tow, release, crush
 - `claims.go`: claim, done (files in `~/.niceday/claims`)
 - `mcp.go`: MCP stdio server; no crush tool
-- `node.go`, `server.go`, `tokens.go`, `dashboard.html`: fleet
-- `niceday_test.go`: tests against real git repos
+- `node.go`, `server.go`, `tokens.go`, `dashboard.html`, `dashboard.js`: fleet
+- `daemon.go`: headless daemon (schedule loop, auto-tow or approvals, pause, log rotation)
+- `proposals.go`: tow proposals (`~/.niceday/proposals.json`); the only way an approval
+  becomes a tow is `daemon.decide`
+- `ctl.go`: control socket `~/.niceday/niceday.sock` and `niceday ctl`
+- `install.go`: launchd agent and systemd user unit (written, never loaded)
+- `approvals.go`: server side of remote control (decisions, pause, `/v1/directives`)
+- `niceday_test.go`: tests against real git repos; `headless_test.go`: daemon,
+  socket, approvals (including a hostile server), install files
 
 Outside `cmd/niceday/`:
 
@@ -45,7 +52,11 @@ downloads. Asset names in `release.yml` and `install.sh` must match.
 - Every new tow rule needs a test for the case where it must not tow.
 - Only `Crush` deletes user data. The one exception is `move`, which removes the
   original after a successful copy when the lot is on another filesystem.
-- The server must never be able to send paths or patterns to a node.
+- The server must never be able to send paths or patterns to a node. Remote control
+  sends only proposal IDs, approve/deny and a pause flag; the node looks IDs up in
+  its own store and rechecks before towing.
+- Never run `daemon install` with your real HOME in tests; use a temp HOME. Install
+  never loads the service.
 - Never run `tow --yes` on real folders to test. Use the test fixtures.
 
 ## Gotchas

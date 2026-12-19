@@ -25,6 +25,8 @@ type Action struct {
 	Path   string    `json:"path"`
 	Repo   string    `json:"repo,omitempty"`
 	Bytes  int64     `json:"bytes"`
+	// Proposal is set when the tow was approved: the approved proposal's ID.
+	Proposal string `json:"proposal,omitempty"`
 }
 
 type Tally struct {
@@ -40,6 +42,12 @@ type Report struct {
 	Items   []Item           `json:"items"`  // tow and review only, at most maxItems
 	Actions []Action         `json:"actions,omitempty"`
 	Auth    string           `json:"auth,omitempty"` // set by the server: "node" or "shared" token
+	// Daemon nodes only: proposals waiting for approval, and whether the node is
+	// paused (observing only) and why.
+	Proposals []ProposalView `json:"proposals,omitempty"`
+	Paused    bool           `json:"paused,omitempty"`
+	PausedBy  string         `json:"paused_by,omitempty"` // "local", "server" or both
+	Daemon    bool           `json:"daemon,omitempty"`
 }
 
 type node struct {
@@ -74,7 +82,7 @@ func newClient(caFile string) (*http.Client, error) {
 }
 
 func act(kind string, e Entry) Action {
-	return Action{time.Now().UTC(), kind, e.ID, e.Item.Kind, e.Item.Path, e.Item.Repo, e.Item.Bytes}
+	return Action{Time: time.Now().UTC(), Action: kind, ID: e.ID, Kind: e.Item.Kind, Path: e.Item.Path, Repo: e.Item.Repo, Bytes: e.Item.Bytes}
 }
 
 func (n *node) call(method, path string, body, out any) error {

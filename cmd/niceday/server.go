@@ -38,6 +38,7 @@ type server struct {
 	policy    Policy
 	nodes     map[string]Report
 	audit     *os.File
+	control   controlState // pause flags and approve/deny decisions per node
 }
 
 func newServer(dir, token string) (*server, error) {
@@ -58,6 +59,9 @@ func newServer(dir, token string) (*server, error) {
 			s.nodes[r.Node] = r
 		}
 	}
+	if err := s.loadControl(); err != nil {
+		return nil, err
+	}
 	var err error
 	s.audit, err = os.OpenFile(filepath.Join(dir, "audit.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	return s, err
@@ -77,16 +81,21 @@ func writeAtomic(path string, v any) error {
 // maxReportBytes bounds a report body. A full report (maxItems items) is well under it.
 const maxReportBytes = 4 << 20
 
-// caller is who a request authenticated as: the admin token, or one node's token.
+// caller is who a request authenticated as: the admin token, one node's token, or
+// an approver's token.
 type caller struct {
-	admin bool
-	node  string // set for node tokens only
+	admin    bool
+	approver bool   // a person's token: read and approve or deny only
+	node     string // the token's name, for node and approver tokens
 }
 
 // by is the name recorded in the audit log.
 func (c caller) by() string {
 	if c.admin {
 		return "admin"
+	}
+	if c.approver {
+		return "approver:" + c.node
 	}
 	return c.node
 }
@@ -103,15 +112,24 @@ func (s *server) identify(r *http.Request) (caller, bool) {
 	if subtle.ConstantTimeCompare(sum[:], s.adminHash[:]) == 1 {
 		return caller{admin: true}, true
 	}
-	if n := s.tokens.node(got); n != "" {
-		return caller{node: n}, true
+	if n, role := s.tokens.lookup(got); n != "" {
+		return caller{node: n, approver: role == "approver"}, true
 	}
 	return caller{}, false
 }
 
 // auth wraps h. Node tokens are let through only when nodeOK is set; everything
-// else needs the admin token.
+// else needs the admin token. Approver tokens never pass: they use authApprover.
 func (s *server) auth(nodeOK bool, h func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
+	return s.authAs(func(c caller) bool { return c.admin || nodeOK && !c.approver }, h)
+}
+
+// authApprover lets through the admin token and approver tokens.
+func (s *server) authApprover(h func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
+	return s.authAs(func(c caller) bool { return c.admin || c.approver }, h)
+}
+
+func (s *server) authAs(allow func(caller) bool, h func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, ok := s.identify(r)
 		if !ok {
@@ -119,8 +137,8 @@ func (s *server) auth(nodeOK bool, h func(http.ResponseWriter, *http.Request, ca
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if !c.admin && !nodeOK {
-			http.Error(w, "forbidden: needs the admin token", http.StatusForbidden)
+		if !allow(c) {
+			http.Error(w, "forbidden: this token cannot do that", http.StatusForbidden)
 			return
 		}
 		h(w, r, c)
@@ -138,8 +156,16 @@ func (s *server) handler() http.Handler {
 	}))
 	m.HandleFunc("PUT /v1/policy", s.auth(false, s.putPolicy))
 	m.HandleFunc("POST /v1/report", s.auth(true, s.postReport))
-	m.HandleFunc("GET /v1/nodes", s.auth(false, func(w http.ResponseWriter, r *http.Request, _ caller) { writeJSON(w, s.list()) }))
-	m.HandleFunc("GET /{$}", s.auth(false, func(w http.ResponseWriter, r *http.Request, _ caller) { s.index(w, r) }))
+	m.HandleFunc("GET /v1/nodes", s.authApprover(func(w http.ResponseWriter, r *http.Request, _ caller) { writeJSON(w, s.list()) }))
+	m.HandleFunc("GET /v1/directives", s.auth(true, s.getDirectives))
+	m.HandleFunc("POST /v1/nodes/{node}/proposals/{id}", s.authApprover(s.postDecision))
+	m.HandleFunc("POST /v1/nodes/{node}/pause", s.auth(false, s.postPause))
+	m.HandleFunc("GET /dashboard.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Write([]byte(dashboardJS))
+	})
+	m.HandleFunc("GET /{$}", s.authApprover(s.index))
 	return m
 }
 
@@ -216,6 +242,7 @@ func (s *server) postReport(w http.ResponseWriter, r *http.Request, c caller) {
 	if len(rep.Items) > maxItems {
 		rep.Items = rep.Items[:maxItems]
 	}
+	rep.Proposals = cleanProposals(rep.Proposals)
 	var lines []byte
 	for _, a := range rep.Actions {
 		// Nodes only tow and crush. Any other kind would let report input pose as a
@@ -245,6 +272,7 @@ func (s *server) postReport(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.nodes[rep.Node] = rep
+	s.pruneDecisions(rep)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -274,7 +302,7 @@ func (s *server) list() []Report {
 	return out
 }
 
-func (s *server) index(w http.ResponseWriter, r *http.Request) {
+func (s *server) index(w http.ResponseWriter, r *http.Request, c caller) {
 	type row struct {
 		Node string
 		Item
@@ -298,9 +326,18 @@ func (s *server) index(w http.ResponseWriter, r *http.Request) {
 	sort.SliceStable(review, func(i, j int) bool { return review[i].Bytes > review[j].Bytes })
 	s.mu.RLock()
 	p := s.policy
+	props := s.proposalRows(nodes)
+	paused := map[string]bool{}
+	for k, v := range s.control.Paused {
+		paused[k] = v.Paused
+	}
 	s.mu.RUnlock()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+	// Scripts come only from /dashboard.js; it sends decisions as JSON, which a
+	// cross-site form cannot do.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'")
 	dashboard.Execute(w, map[string]any{"Nodes": nodes[:min(len(nodes), 100)], "Total": len(nodes),
-		"Sum": sum, "Review": review[:min(len(review), 100)], "ReviewTotal": len(review), "Policy": p})
+		"Sum": sum, "Review": review[:min(len(review), 100)], "ReviewTotal": len(review), "Policy": p,
+		"Proposals": props[:min(len(props), 200)], "ProposalTotal": len(props), "Paused": paused,
+		"CanApprove": c.admin || c.approver, "CanControl": c.admin, "Who": c.by()})
 }
