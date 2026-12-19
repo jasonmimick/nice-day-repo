@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -39,6 +40,12 @@ type Scanner struct {
 	claims []Claim
 	// claimsErr is set when the claims could not be read; then nothing is towed.
 	claimsErr error
+	// roots are the folders given to Scan; ghosts are towed only if no folder under
+	// them points to the ghost's registration.
+	roots []string
+	// gitfiles caches, per searched folder, the .git files found under it. It is
+	// cleared at recheck so the search is fresh right before a move.
+	gitfiles map[string]*gitfileIndex
 }
 
 func newScanner(cfg Config) *Scanner {
@@ -150,6 +157,7 @@ func (s *Scanner) idle(it *Item, h int) bool {
 func (s *Scanner) Scan(roots []string) []Item {
 	var items []Item
 	seen := map[string]bool{}
+	s.roots = roots
 	for _, r := range roots {
 		for _, repo := range findRepos(r, s.cfg.MaxDepth) {
 			if !seen[repo] {
@@ -275,7 +283,11 @@ func (s *Scanner) checkWorktree(repo string, w worktree) Item {
 		case !onSomeBranch(repo, w.Head):
 			it.set("review", "folder is gone and its commits are on no branch")
 		default:
-			it.set("tow", "folder is gone; only the git registration is left")
+			if doubt := s.ghostDoubt(repo, w); doubt != "" {
+				it.set("review", doubt)
+			} else {
+				it.set("tow", "folder is gone; only the git registration is left")
+			}
 		}
 		return it
 	}
@@ -300,6 +312,15 @@ func (s *Scanner) checkWorktree(repo string, w worktree) Item {
 			it.set("review", "a rebase, merge or bisect is in progress")
 			return it
 		}
+	}
+	// git status does not look at files marked assume-unchanged or skip-worktree, so
+	// edits to them would be invisible below.
+	if n, first, err := hiddenChanges(w.Path); err != nil {
+		it.set("review", err.Error())
+		return it
+	} else if n > 0 {
+		it.set("review", fmt.Sprintf("has files git is told to ignore changes in (%d, such as %s; assume-unchanged or skip-worktree)", n, first))
+		return it
 	}
 	st, err := git(w.Path, "status", "--porcelain", "-z", "--ignored", "--untracked-files=normal")
 	if err != nil {
@@ -404,14 +425,189 @@ func (s *Scanner) junk(repo string) []Item {
 			continue
 		}
 		it := Item{Kind: "junk", Path: p, Repo: repo, Bytes: i.Size(), Last: i.ModTime()}
-		if c, ok := s.claimed(p); ok {
+		pinned, err := pinnedUpTo(filepath.Dir(p), repo)
+		switch c, ok := s.claimed(p); {
+		case ok:
 			it.set("keep", claimReason(c))
-		} else if s.idle(&it, s.idleHours(&it, s.cfg.Policy.JunkIdleHours)) {
+		case err != nil:
+			it.set("review", "cannot check for a "+keepFile+" file: "+err.Error())
+		case pinned != "":
+			it.set("keep", "a "+keepFile+" file in "+pinned+" covers it")
+		case s.inUse(filepath.Dir(p)):
+			it.set("keep", "a running process is using its folder")
+		case s.idle(&it, s.idleHours(&it, s.cfg.Policy.JunkIdleHours)):
 			it.set("tow", "untracked scratch file")
 		}
 		items = append(items, it)
 	}
 	return items
+}
+
+// pinnedUpTo returns the first folder from dir up to and including repo that holds a
+// .niceday-keep file, or "". A folder that cannot be checked is an error.
+func pinnedUpTo(dir, repo string) (string, error) {
+	for d := dir; ; d = filepath.Dir(d) {
+		if !within(d, repo) {
+			return "", nil
+		}
+		_, err := os.Lstat(filepath.Join(d, keepFile))
+		if err == nil {
+			return d, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		if d == repo || d == filepath.Dir(d) {
+			return "", nil
+		}
+	}
+}
+
+// ghostDoubt returns why a ghost (a registration whose folder is gone) must not be
+// towed, or "" if towing it is safe. Towing a ghost moves only its registration; that
+// is safe only when no folder still uses the registration:
+//   - the folder the registration names must be missing, not just its .git file;
+//   - the registration's gitdir file must still name that folder;
+//   - git worktree prune --dry-run must agree the gitdir points to a missing location;
+//   - no folder under the scan roots, the repo, or the agent homes (when scanned) may
+//     have a .git file pointing to the registration (a worktree moved by hand).
+func (s *Scanner) ghostDoubt(repo string, w worktree) string {
+	if _, err := os.Lstat(w.Path); err == nil {
+		return "its .git file is gone but the folder " + w.Path + " is still there"
+	} else if !os.IsNotExist(err) {
+		return "cannot check the folder: " + err.Error()
+	}
+	b, err := os.ReadFile(filepath.Join(w.Admin, "gitdir"))
+	if err != nil {
+		return "cannot read the registration: " + err.Error()
+	}
+	gd := strings.TrimSpace(string(b))
+	if !filepath.IsAbs(gd) {
+		gd = filepath.Join(w.Admin, gd)
+	}
+	if filepath.Clean(gd) != filepath.Join(w.Path, ".git") {
+		return "the registration changed since it was read"
+	}
+	if ok, err := prunable(repo, w.Admin); err != nil {
+		return "cannot ask git whether the registration is stale: " + err.Error()
+	} else if !ok {
+		return "git does not report the registration as pointing to a missing folder"
+	}
+	if dir, err := s.movedCopy(repo, w.Admin); err != nil {
+		return "cannot search for a moved copy of the folder: " + err.Error()
+	} else if dir != "" {
+		return "the folder " + dir + " still uses this registration (moved without git worktree repair)"
+	}
+	return ""
+}
+
+// gitfileIndex maps a resolved git folder to the folders whose .git file points to it.
+// byLostName holds folders whose .git file names a missing ".../worktrees/<name>"
+// folder, keyed by name: a worktree moved with a relative gitdir no longer resolves to
+// its registration, but git worktree repair could still reconnect it.
+type gitfileIndex struct {
+	byAdmin    map[string][]string
+	byLostName map[string][]string
+	err        error
+}
+
+// movedCopy returns a folder whose .git file points to admin, searched for under the
+// scan roots, the repo and, when scanned, the agent homes; or an error if some part of
+// those folders could not be searched.
+func (s *Scanner) movedCopy(repo, admin string) (string, error) {
+	dirs := append(append([]string{}, s.roots...), s.cfg.Roots...)
+	dirs = append(dirs, repo)
+	if s.cfg.ScanAgentHomes {
+		dirs = append(dirs, s.cfg.AgentHomes...)
+	}
+	key := canon(admin)
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		d, err := filepath.Abs(d)
+		if err != nil {
+			return "", err
+		}
+		d = canon(d)
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		ix := s.gitfilesUnder(d)
+		if ix.err != nil {
+			return "", ix.err
+		}
+		if found := ix.byAdmin[key]; len(found) > 0 {
+			return found[0], nil
+		}
+		if found := ix.byLostName[filepath.Base(admin)]; len(found) > 0 {
+			return found[0], nil
+		}
+	}
+	return "", nil
+}
+
+// gitfilesUnder walks root (not following symlinks, skipping only the inside of .git
+// folders) and indexes every .git file by the git folder it names.
+func (s *Scanner) gitfilesUnder(root string) *gitfileIndex {
+	if ix, ok := s.gitfiles[root]; ok {
+		return ix
+	}
+	ix := &gitfileIndex{byAdmin: map[string][]string{}, byLostName: map[string][]string{}}
+	if s.gitfiles == nil {
+		s.gitfiles = map[string]*gitfileIndex{}
+	}
+	s.gitfiles[root] = ix
+	if _, err := os.Lstat(root); os.IsNotExist(err) {
+		return ix
+	}
+	fail := func(err error) {
+		if ix.err == nil {
+			ix.err = err
+		}
+	}
+	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			// A folder that cannot be read might hold the moved worktree.
+			fail(err)
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() != ".git" {
+			return nil
+		}
+		if d.IsDir() {
+			return filepath.SkipDir
+		}
+		b, err := os.ReadFile(p)
+		switch {
+		case errors.Is(err, syscall.EISDIR), os.IsNotExist(err):
+			// A symlink to a git folder, or a dangling one: names no registration.
+			return nil
+		case err != nil:
+			fail(err)
+			return nil
+		}
+		gd, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+		if !ok || strings.TrimSpace(gd) == "" {
+			return nil
+		}
+		admin := strings.TrimSpace(gd)
+		dir := filepath.Dir(p)
+		if !filepath.IsAbs(admin) {
+			admin = filepath.Join(dir, admin)
+		}
+		admin = filepath.Clean(admin)
+		if _, err := os.Lstat(admin); err != nil && filepath.Base(filepath.Dir(admin)) == "worktrees" {
+			n := filepath.Base(admin)
+			ix.byLostName[n] = append(ix.byLostName[n], dir)
+		}
+		k := canon(admin)
+		ix.byAdmin[k] = append(ix.byAdmin[k], dir)
+		return nil
+	})
+	return ix
 }
 
 func (s *Scanner) checkTemp(p string) Item {
@@ -474,6 +670,8 @@ func (s *Scanner) recheck(it Item) Item {
 	}
 	// An agent may have claimed the item since the scan.
 	s.claims, s.claimsErr = activeClaims(s.now)
+	// A worktree may have been moved since the scan.
+	s.gitfiles = nil
 	switch it.Kind {
 	case "temp":
 		return s.checkTemp(it.Path)

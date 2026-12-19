@@ -107,6 +107,13 @@ func (l Lot) Tow(s *Scanner, it Item) (Entry, error) {
 	if err != nil && !exists(payload) && !exists(admin) {
 		os.RemoveAll(dir)
 	}
+	switch {
+	case err == nil:
+		audit("tow", e, it.Reason)
+	case exists(dir):
+		// Something may have moved before the error; the entry stays releasable.
+		audit("tow", e, "incomplete: "+err.Error())
+	}
 	return e, err
 }
 
@@ -118,7 +125,11 @@ func (l Lot) Release(id string) (Entry, error) {
 	}
 	for _, e := range es {
 		if e.ID == id {
-			return e, l.release(e)
+			err := l.release(e)
+			if err == nil {
+				audit("release", e, "put back; it was towed because: "+e.Item.Reason)
+			}
+			return e, err
 		}
 	}
 	return Entry{}, fmt.Errorf("no item %q in the lot", id)
@@ -167,7 +178,63 @@ func (l Lot) Crush(e Entry) error {
 		}
 		return nil
 	})
-	return os.RemoveAll(dir)
+	err := os.RemoveAll(dir)
+	if err == nil {
+		audit("crush", e, fmt.Sprintf("held since %s", e.Towed.Format(time.RFC3339)))
+	} else if !exists(filepath.Join(dir, "entry.json")) {
+		// Part of the entry is gone already, so record it.
+		audit("crush", e, "incomplete: "+err.Error())
+	}
+	return err
+}
+
+// auditRecord is one line of the local audit log, ~/.niceday/audit.jsonl.
+type auditRecord struct {
+	Time   time.Time `json:"time"`
+	Action string    `json:"action"` // tow, release, crush
+	Kind   string    `json:"kind"`
+	Path   string    `json:"path"` // branch name for kind "branch"
+	Repo   string    `json:"repo,omitempty"`
+	ID     string    `json:"lot_id"`
+	Reason string    `json:"reason"`
+}
+
+func auditPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".niceday", "audit.jsonl"), nil
+}
+
+// audit appends one line to the local audit log with a single O_APPEND write, so
+// concurrent writers never interleave within a line. A failure never fails the
+// action; it prints a warning on stderr.
+func audit(action string, e Entry, reason string) {
+	if err := writeAudit(auditRecord{Time: time.Now().UTC(), Action: action, Kind: e.Item.Kind,
+		Path: e.Item.Path, Repo: e.Item.Repo, ID: e.ID, Reason: reason}); err != nil {
+		fmt.Fprintf(os.Stderr, "niceday: warning: could not write the audit log: %v\n", err)
+	}
+}
+
+func writeAudit(r auditRecord) error {
+	p, err := auditPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(append(b, '\n'))
+	return errors.Join(werr, f.Close())
 }
 
 func (l Lot) Expired(days int) ([]Entry, error) {

@@ -40,11 +40,11 @@ Disk space is freed at crush, not at tow.
 
 | Kind | Towed when | Sent to review when |
 |---|---|---|
-| worktree | idle and clean; its branch stays in the repo | uncommitted changes, rebase or merge in progress, commits on no branch, ignored files that are not known build output (such as `.env`) |
-| ghost (registered worktree whose folder is gone) | past the idle time | its commits are on no branch |
+| worktree | idle and clean; its branch stays in the repo | uncommitted changes, files marked assume-unchanged or skip-worktree, rebase or merge in progress, commits on no branch, ignored files that are not known build output (such as `.env`) |
+| ghost (registered worktree whose folder is gone) | past the idle time, the folder is missing, and `git worktree prune --dry-run` agrees | its commits are on no branch; the folder still exists without `.git`; any `.git` file under the scan folders, the repo or the agent homes points to the registration (a moved worktree); or that search could not read everything |
 | branch | matches an agent pattern, merged into the default branch, idle | never; unmerged branches are kept |
 | temp | matches an agent temp pattern, idle, owned by this user | contains a git checkout or a socket |
-| junk | untracked, not ignored, matches a junk pattern, idle | - |
+| junk | untracked, not ignored, matches a junk pattern, idle; no `.niceday-keep` in its folder, above it, or at the repo root; no process working in its folder | a folder on the way to the repo root can't be checked for `.niceday-keep` |
 
 A registered worktree folder whose `.git` file does not point back to its registration
 (or that was replaced by a clone) is sent to review.
@@ -52,6 +52,10 @@ A registered worktree folder whose `.git` file does not point back to its regist
 Always kept: main checkouts, locked worktrees, anything containing a `.niceday-keep`
 file, and anything that is the working directory of a running process. Each item is
 checked again immediately before it is moved.
+
+Every local tow, release and crush (CLI, MCP or node) appends one JSON line to
+`~/.niceday/audit.jsonl` with a single `O_APPEND` write; a failed write prints a
+warning and never fails the action.
 
 ## Where items come from
 
@@ -134,6 +138,11 @@ release round trip, and 1,000 nodes reporting to one server.
 - No rate limiting. A holder of a valid token can send reports as fast as it likes.
 - Squash-merged branches are not detected as merged, so they are kept.
 - Remote branches and pull requests are not cleaned up.
+- A worktree moved outside the scan folders, the repo and the agent homes is not
+  found, so its ghost registration can be towed (the folder itself is untouched).
+- A copy of a live worktree outside the agent homes is not detected; towing the
+  original cuts the copy off from git.
+- "In use" means a process's working directory; open files are not checked.
 - macOS and Linux only.
 
 ## Open questions
