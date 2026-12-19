@@ -66,7 +66,7 @@ steps are in [INSTALL.md](../INSTALL.md).
 | ACM DNS validation without `HostedZoneId` blocks the stack until the user adds the CNAME | INSTALL.md says so; the stack shows the record in its events |
 | One-off migrate before services start | A Lambda-backed custom resource with inline code (`ZipFile`, no S3 asset) runs the ECS migrate task and waits for it |
 | Cloud Run worker polls the outbox | Worker service: min instances 1 and CPU always allocated (instance-based billing), or it is throttled between requests. Migrate and retention are Cloud Run jobs. Cloud SQL through the Cloud SQL connector (unix socket) |
-| Deploy to Azure cannot run scripts by default | Key Vault uses RBAC; the template grants the deploying user (`deployer().objectId`) "Key Vault Secrets User" so the setup token can be read. DB passwords come from `newGuid()` parameter defaults written straight to Key Vault. `az bicep build` output embeds the Bicep version, so CI pins it for the `azuredeploy.json` diff |
+| Deploy to Azure cannot run scripts by default | Key Vault uses RBAC; the template grants the deploying user (`deployer().objectId`) "Key Vault Secrets User" so the setup token can be read. The owner password comes from a `newGuid()` parameter default written straight to Key Vault (rotates on redeploy; only migrate uses it); the login URLs and setup token are created once, only if absent, by a deployment script, so redeploys keep them. `az bicep build` output embeds the Bicep version, so CI pins it for the `azuredeploy.json` diff |
 
 ### AWS CloudFormation template parameters
 

@@ -615,6 +615,7 @@ Resources:
                 Effect: Allow
                 Action: sts:AssumeRole
                 Resource: !Sub "arn:${AWS::Partition}:iam::*:role/*"
+                Condition: { "Null": { "sts:ExternalId": "false" } }
               - Sid: NeverOwnAccountRoles
                 Effect: Deny
                 Action: sts:AssumeRole
@@ -911,6 +912,9 @@ Resources:
               urllib.request.urlopen(req, timeout=30)
 
           def handler(event, ctx):
+              # Answers CloudFormation exactly once on every path, and never raises:
+              # a raised error makes Lambda retry the async invoke, which would start
+              # a second migrate task for a request CloudFormation already has.
               try:
                   if event["RequestType"] == "Delete":
                       return respond(event, ctx, "SUCCESS", "nothing to do")
@@ -926,7 +930,10 @@ Resources:
                   arn = r["tasks"][0]["taskArn"]
                   while ctx.get_remaining_time_in_millis() > 30000:
                       time.sleep(10)
-                      t = ecs.describe_tasks(cluster=p["Cluster"], tasks=[arn])["tasks"][0]
+                      ts = ecs.describe_tasks(cluster=p["Cluster"], tasks=[arn]).get("tasks") or []
+                      if not ts:  # not visible yet (eventual consistency)
+                          continue
+                      t = ts[0]
                       if t["lastStatus"] != "STOPPED":
                           continue
                       code = t["containers"][0].get("exitCode")
@@ -935,11 +942,29 @@ Resources:
                       return respond(event, ctx, "FAILED", "migrate exit %s: %s (logs: /niceday/<stack>/app, prefix migrate)" % (code, t.get("stoppedReason", "")))
                   respond(event, ctx, "FAILED", "migrate did not finish in time")
               except Exception as e:  # report every failure so the stack never hangs
-                  respond(event, ctx, "FAILED", "error: %s" % type(e).__name__)
-                  raise
+                  print("migrate custom resource error: %s" % type(e).__name__)
+                  try:
+                      respond(event, ctx, "FAILED", "error: %s" % type(e).__name__)
+                  except Exception as e2:
+                      print("could not answer CloudFormation: %s" % type(e2).__name__)
+  # Conditional DependsOn: the task subnets' routes (image pulls) and the ALB
+  # listeners (an ECS service fails if its target group has no listener yet;
+  # with a domain the HTTPS listener waits for the ACM certificate).
+  NetworkReady:
+    Type: AWS::CloudFormation::WaitConditionHandle
+    Metadata:
+      Route: !If [HasNat, !Ref PrivateDefaultA, !Ref PublicDefault]
+      RouteB: !If [HasNat, !Ref PrivateDefaultB, !Ref PublicDefault]
+      AssocA: !If [IsSmall, !Ref PublicAAssoc, !Ref PrivateAAssoc]
+      AssocB: !If [IsSmall, !Ref PublicBAssoc, !Ref PrivateBAssoc]
+  EdgeReady:
+    Type: AWS::CloudFormation::WaitConditionHandle
+    Metadata:
+      Listener: !If [HasDomain, !Ref HttpsListener, !Ref HttpListener]
+      IngestRule: !If [HasDomain, !Ref IngestHostRule, !Ref HttpIngestRule]
   MigrateRun:
     Type: Custom::NicedayMigrate
-    DependsOn: [Db, OwnerUrl, ApiUrl, WorkerUrl, RetentionUrl]
+    DependsOn: [Db, OwnerUrl, ApiUrl, WorkerUrl, RetentionUrl, NetworkReady]
     Properties:
       ServiceToken: !GetAtt MigrateFn.Arn
       Cluster: !Ref Cluster
@@ -1215,7 +1240,7 @@ Resources:
   # ------------------------------------------------------------- services
   ApiService:
     Type: AWS::ECS::Service
-    DependsOn: [MigrateRun, AppFromAlb]
+    DependsOn: [MigrateRun, AppFromAlb, EdgeReady]
     Properties:
       Cluster: !Ref Cluster
       LaunchType: FARGATE
@@ -1234,7 +1259,7 @@ Resources:
       LoadBalancers: [{ ContainerName: app, ContainerPort: 8080, TargetGroupArn: !Ref ApiTg }]
   IngestService:
     Type: AWS::ECS::Service
-    DependsOn: [MigrateRun, AppFromAlb]
+    DependsOn: [MigrateRun, AppFromAlb, EdgeReady]
     Properties:
       Cluster: !Ref Cluster
       LaunchType: FARGATE

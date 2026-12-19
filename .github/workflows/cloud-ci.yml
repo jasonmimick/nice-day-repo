@@ -18,9 +18,9 @@ jobs:
   go:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: { go-version-file: cloud/go.mod, cache-dependency-path: cloud/go.sum }
       - run: make lint
       - run: go test -race ./...
@@ -36,7 +36,7 @@ jobs:
     env:
       NICEDAY_TEST_PG: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - run: sudo apt-get install -y --no-install-recommends postgresql-client
       - run: make db-check
@@ -46,13 +46,13 @@ jobs:
     env:
       BICEP_VERSION: v0.38.33
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with: { terraform_wrapper: false }
       - name: Tools
         run: |
-          pip install --quiet cfn-lint
+          pip install --quiet cfn-lint==1.64.0
           curl -fsSLo /usr/local/bin/bicep "https://github.com/Azure/bicep/releases/download/$BICEP_VERSION/bicep-linux-x64"
           chmod +x /usr/local/bin/bicep
           sudo apt-get install -y --no-install-recommends shellcheck
@@ -61,10 +61,10 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: cloud
           file: cloud/deploy/docker/Dockerfile

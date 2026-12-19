@@ -31,21 +31,21 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - id: v
         run: |
           v="${GITHUB_REF_NAME#cloud-v}"
           echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "bad tag $GITHUB_REF_NAME"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: { go-version-file: cloud/go.mod, cache: false }
       - name: Test
         working-directory: cloud
         run: go test -p 1 ./...
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -53,7 +53,7 @@ jobs:
       - name: Image name
         id: img
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/niceday-cloud" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: cloud
           file: cloud/deploy/docker/Dockerfile
@@ -78,7 +78,7 @@ jobs:
       BUCKET: ${{ vars.CLOUD_RELEASE_BUCKET }}
       REGION: ${{ vars.CLOUD_RELEASE_REGION || 'us-east-1' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
       - name: Pin template to this release
         run: |
@@ -91,8 +91,8 @@ jobs:
           open("cloudformation.yaml", "w").write(s)
           PY
       - name: cfn-lint
-        run: pip install --quiet cfn-lint && cfn-lint cloudformation.yaml
-      - uses: aws-actions/configure-aws-credentials@v4
+        run: pip install --quiet cfn-lint==1.64.0 && cfn-lint cloudformation.yaml
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.CLOUD_RELEASE_ROLE_ARN }}
           aws-region: ${{ env.REGION }}

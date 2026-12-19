@@ -36,7 +36,8 @@ x-app: &app
     NICEDAY_AUDIT_BUCKET: audit
 
 services:
-  # Generates every password once into two volumes; later runs keep them.
+  # Generates every password once into volumes; later runs keep them. The owner
+  # URL goes only to migrate-secrets, so the long-running app cannot read it.
   secrets:
     image: postgres:16-alpine
     restart: "no"
@@ -44,6 +45,7 @@ services:
     volumes:
       - pg-secrets:/pg
       - app-secrets:/app
+      - migrate-secrets:/mig
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -53,13 +55,15 @@ services:
         put /pg/owner-password "$$(gen)"
         for r in api worker retention; do put /app/.pw-$$r "$$(gen)"; done
         url() { printf 'postgres://%s:%s@db:5432/niceday?sslmode=disable' "$$1" "$$2"; }
-        put /app/niceday-db-owner "$$(url niceday_owner "$$(cat /pg/owner-password)")"
-        put /app/niceday-db-api "$$(url niceday_api_login "$$(cat /app/.pw-api)")"
-        put /app/niceday-db-worker "$$(url niceday_worker_login "$$(cat /app/.pw-worker)")"
-        put /app/niceday-db-retention "$$(url niceday_retention_login "$$(cat /app/.pw-retention)")"
+        put /mig/niceday-db-owner "$$(url niceday_owner "$$(cat /pg/owner-password)")"
+        rm -f /app/niceday-db-owner
+        for r in api worker retention; do
+          put /app/niceday-db-$$r "$$(url niceday_$${r}_login "$$(cat /app/.pw-$$r)")"
+          put /mig/niceday-db-$$r "$$(cat /app/niceday-db-$$r)"
+        done
         put /app/niceday-setup-token "$$(gen)"
         chown -R 70:70 /pg && chmod 400 /pg/*
-        chown -R 65532:65532 /app && chmod 400 /app/* /app/.pw-*
+        chown -R 65532:65532 /app /mig && chmod 400 /app/* /app/.pw-* /mig/*
 
   db:
     image: postgres:16-alpine
@@ -85,6 +89,8 @@ services:
     <<: *app
     restart: "no"
     command: ["migrate", "up"]
+    volumes:
+      - migrate-secrets:/run/secrets:ro
     depends_on:
       db: { condition: service_healthy }
     environment:
@@ -123,4 +129,5 @@ volumes:
   pg-data:
   pg-secrets:
   app-secrets:
+  migrate-secrets:
   app-data:

@@ -27,18 +27,17 @@ param name string = 'niceday'
 @description('Region for every resource.')
 param location string = resourceGroup().location
 
-// Generated per deployment and written straight to Key Vault; never shown.
-// Format meets Azure Database for PostgreSQL complexity rules and is URL-safe.
+// The server admin (migration owner) password is generated per deployment and
+// written straight to Key Vault: a redeploy rotates it, which is safe because only
+// `cloud migrate` uses it and it reads the new value. Format meets Azure Database
+// for PostgreSQL complexity rules and is URL-safe. The app logins' passwords and
+// the setup token are NOT parameters: the ensureSecrets script creates them once,
+// only if absent, so a redeploy (upgrade, size change) never changes them.
 @secure()
 param ownerPassword string = 'Nd-${replace(newGuid(), '-', '')}'
-@secure()
-param apiPassword string = 'Nd-${replace(newGuid(), '-', '')}'
-@secure()
-param workerPassword string = 'Nd-${replace(newGuid(), '-', '')}'
-@secure()
-param retentionPassword string = 'Nd-${replace(newGuid(), '-', '')}'
-@secure()
-param setupToken string = '${replace(newGuid(), '-', '')}${replace(newGuid(), '-', '')}'
+
+@description('Leave as is: makes migrate (idempotent) and the secret check run on every deployment.')
+param deployTime string = utcNow()
 
 var sizes = {
   small: { pgSku: 'Standard_B1ms', pgTier: 'Burstable', ha: 'Disabled', storageGb: 32, cpu: '0.25', memory: '0.5Gi', minWeb: 0, maxWeb: 3, backups: 7 }
@@ -57,6 +56,7 @@ var rKvCryptoUser = '12338af0-0e69-4776-bea7-57ae8d297424'
 var rSbSender = '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
 var rSbReceiver = '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0'
 var rBlobContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+var rKvSecretsOfficer = 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: '${name}-logs-${suffix}'
@@ -152,7 +152,7 @@ var pgUrlTail = '@${pg.properties.fullyQualifiedDomainName}:5432/niceday?sslmode
 
 // ----------------------------------------------------------- Key Vault
 resource kv 'Microsoft.KeyVault/vaults@2023-07-01' = {
-  name: '${name}kv${suffix}'
+  name: take('${name}kv${suffix}', 24)
   location: location
   properties: {
     tenantId: subscription().tenantId
@@ -184,25 +184,81 @@ resource secOwner 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   name: 'db-owner'
   properties: { value: 'postgres://niceday_owner:${ownerPassword}${pgUrlTail}' }
 }
-resource secApi 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+// Created once by ensureSecrets (below), never overwritten by a redeploy.
+resource secApi 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
   parent: kv
   name: 'db-api'
-  properties: { value: 'postgres://niceday_api_login:${apiPassword}${pgUrlTail}' }
 }
-resource secWorker 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+resource secWorker 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
   parent: kv
   name: 'db-worker'
-  properties: { value: 'postgres://niceday_worker_login:${workerPassword}${pgUrlTail}' }
 }
-resource secRetention 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+resource secRetention 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
   parent: kv
   name: 'db-retention'
-  properties: { value: 'postgres://niceday_retention_login:${retentionPassword}${pgUrlTail}' }
 }
-resource secSetup 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+resource secSetup 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
   parent: kv
   name: 'setup-token'
-  properties: { value: setupToken }
+}
+
+// Writes the login URLs and the setup token only if they do not exist yet.
+// Values are generated inside the script container, passed to az by file (not
+// argv) and never printed or returned as outputs.
+resource secretsWriter 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: '${name}-secrets-writer'
+  location: location
+}
+resource raSecretsWriter 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: kv
+  name: guid(kv.id, 'secrets-writer', rKvSecretsOfficer)
+  properties: { principalId: secretsWriter.properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsOfficer) }
+}
+resource ensureSecrets 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
+  name: '${name}-ensure-secrets'
+  location: location
+  kind: 'AzureCLI'
+  identity: { type: 'UserAssigned', userAssignedIdentities: { '${secretsWriter.id}': {} } }
+  properties: {
+    azCliVersion: '2.63.0'
+    retentionInterval: 'PT1H'
+    cleanupPreference: 'Always'
+    timeout: 'PT20M'
+    forceUpdateTag: deployTime
+    environmentVariables: [
+      { name: 'KV', value: kv.name }
+      { name: 'PGHOST', value: pg.properties.fullyQualifiedDomainName }
+    ]
+    scriptContent: '''
+      set -eu
+      umask 077
+      gen() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+      # 0 = exists, 1 = absent. Retries while the role assignment propagates.
+      exists() {
+        i=0
+        while :; do
+          if err=$(az keyvault secret show --vault-name "$KV" -n "$1" --query id -o tsv 2>&1 >/dev/null); then return 0; fi
+          case "$err" in *SecretNotFound*|*"was not found"*) return 1 ;; esac
+          i=$((i + 1))
+          [ "$i" -lt 30 ] || { echo "cannot read Key Vault secret $1" >&2; exit 1; }
+          sleep 10
+        done
+      }
+      put() { # name, value on stdin
+        f=$(mktemp)
+        cat > "$f"
+        az keyvault secret set --vault-name "$KV" -n "$1" --file "$f" --encoding utf-8 -o none
+        rm -f "$f"
+        echo "created $1"
+      }
+      url() { printf 'postgres://%s:Nd%s@%s:5432/niceday?sslmode=verify-full' "$1" "$(gen)" "$PGHOST"; }
+      exists db-api || url niceday_api_login | put db-api
+      exists db-worker || url niceday_worker_login | put db-worker
+      exists db-retention || url niceday_retention_login | put db-retention
+      exists setup-token || gen | put setup-token
+    '''
+  }
+  dependsOn: [raSecretsWriter]
 }
 
 // Each identity can read only its own secrets (role assignments on the secret).
@@ -210,26 +266,31 @@ resource raApiDb 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secApi
   name: guid(secApi.id, 'api', rKvSecretsUser)
   properties: { principalId: ids[0].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
 }
 resource raApiSetup 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secSetup
   name: guid(secSetup.id, 'api', rKvSecretsUser)
   properties: { principalId: ids[0].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
 }
 resource raIngestDb 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secApi
   name: guid(secApi.id, 'ingest', rKvSecretsUser)
   properties: { principalId: ids[1].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
 }
 resource raWorkerDb 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secWorker
   name: guid(secWorker.id, 'worker', rKvSecretsUser)
   properties: { principalId: ids[2].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
 }
 resource raRetentionDb 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secRetention
   name: guid(secRetention.id, 'retention', rKvSecretsUser)
   properties: { principalId: ids[4].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
 }
 resource raMigrateOwner 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secOwner
@@ -240,22 +301,26 @@ resource raMigrateApi 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secApi
   name: guid(secApi.id, 'migrate', rKvSecretsUser)
   properties: { principalId: ids[3].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
 }
 resource raMigrateWorker 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secWorker
   name: guid(secWorker.id, 'migrate', rKvSecretsUser)
   properties: { principalId: ids[3].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
 }
 resource raMigrateRetention 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secRetention
   name: guid(secRetention.id, 'migrate', rKvSecretsUser)
   properties: { principalId: ids[3].properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
 }
 // The person deploying can read the setup token (and nothing else).
 resource raDeployerSetup 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: secSetup
   name: guid(secSetup.id, deployer().objectId, rKvSecretsUser)
   properties: { principalId: deployer().objectId, roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rKvSecretsUser) }
+  dependsOn: [ensureSecrets]
 }
 resource raKeyApi 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: cellKey
@@ -269,7 +334,7 @@ resource raKeyWorker 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 
 // ---------------------------------------------------------- Service Bus
-resource sb 'Microsoft.ServiceBus/namespaces@2021-11-01' = {
+resource sb 'Microsoft.ServiceBus/namespaces@2024-01-01' = {
   name: '${name}-sb-${suffix}'
   location: location
   sku: { name: 'Basic', tier: 'Basic' }
@@ -279,7 +344,7 @@ resource sb 'Microsoft.ServiceBus/namespaces@2021-11-01' = {
   }
 }
 
-resource queues 'Microsoft.ServiceBus/namespaces/queues@2021-11-01' = [for t in topics: {
+resource queues 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = [for t in topics: {
   parent: sb
   name: '${name}-${t}'
   properties: {
@@ -308,7 +373,7 @@ resource raSbWorkerReceive 'Microsoft.Authorization/roleAssignments@2022-04-01' 
 
 // --------------------------------------------------------- audit archive
 resource audit 'Microsoft.Storage/storageAccounts@2023-05-01' = {
-  name: '${name}aud${suffix}'
+  name: take('${name}aud${suffix}', 24)
   location: location
   sku: { name: 'Standard_ZRS' }
   kind: 'StorageV2'
@@ -471,7 +536,7 @@ resource migrateRun 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
     retentionInterval: 'PT1H'
     cleanupPreference: 'Always'
     timeout: 'PT30M'
-    forceUpdateTag: imageTag
+    forceUpdateTag: deployTime
     environmentVariables: [
       { name: 'JOB', value: jobs[0].name }
       { name: 'RG', value: resourceGroup().name }

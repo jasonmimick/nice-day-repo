@@ -102,27 +102,43 @@ conn=$(g sql instances describe "$inst" --format='value(connectionName)')
 exists g sql databases describe niceday --instance "$inst" || g sql databases create niceday --instance "$inst"
 
 step "Secrets (generated once)"
-secret_put() { # name value: create the secret with value if it does not exist
-  if exists g secrets describe "$1"; then return 1; fi
-  g secrets create "$1" --replication-policy user-managed --locations "$region" >/dev/null
+secret_put() { # name value: create the secret with value if it has no version yet
+  if ! exists g secrets describe "$1"; then
+    g secrets create "$1" --replication-policy user-managed --locations "$region" >/dev/null
+  fi
+  # A secret without a version (an earlier run stopped half-way) gets one now.
+  if exists g secrets versions describe latest --secret "$1"; then return 1; fi
   printf '%s' "$2" | g secrets versions add "$1" --data-file=- >/dev/null
+}
+# Sets a Cloud SQL user's password from stdin through the Admin API, so the
+# password is never a command-line argument (visible in ps). The access token is
+# passed to curl in a header file for the same reason.
+sql_user_password() { # login; password on stdin
+  local tmp hdr base method url resp op pw
+  pw=$(cat)
+  [ -n "$pw" ] || { echo "no password for Cloud SQL user $1" >&2; return 1; }
+  tmp=$(mktemp -d); hdr="$tmp/h"
+  (umask 077; printf 'Authorization: Bearer %s\n' "$(gcloud auth print-access-token)" > "$hdr")
+  base="https://sqladmin.googleapis.com/v1/projects/$project/instances/$inst/users"
+  if exists g sql users describe "$1" --instance "$inst"; then method=PUT url="$base?name=$1"; else method=POST url="$base"; fi
+  resp=$(printf '{"name":"%s","password":"%s"}' "$1" "$pw" |
+    curl -fsS -X "$method" -H @"$hdr" -H 'Content-Type: application/json' --data-binary @- "$url") || { rm -f "$hdr"; rmdir "$tmp"; return 1; }
+  rm -f "$hdr"; rmdir "$tmp"
+  op=$(printf '%s\n' "$resp" | sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' | head -n1)
+  [ -z "$op" ] || g sql operations wait "$op" --timeout 600 >/dev/null
 }
 socket="/cloudsql/$conn"
 for pair in owner:niceday_owner api:niceday_api_login worker:niceday_worker_login retention:niceday_retention_login; do
   role="${pair%%:*}" login="${pair#*:}"
-  pw=$(rand)
-  if secret_put "$name-db-$role" "postgres://$login:$pw@/niceday?host=$socket&sslmode=disable"; then
-    if [ "$role" = owner ]; then
-      # Built-in Cloud SQL user: cloudsqlsuperuser member (CREATEROLE), not a superuser.
-      if exists g sql users describe niceday_owner --instance "$inst"; then
-        g sql users set-password niceday_owner --instance "$inst" --password "$pw"
-      else
-        g sql users create niceday_owner --instance "$inst" --password "$pw"
-      fi
-    fi
+  if secret_put "$name-db-$role" "postgres://$login:$(rand)@/niceday?host=$socket&sslmode=disable"; then
     echo "created $name-db-$role"
   fi
 done
+# Built-in Cloud SQL user: cloudsqlsuperuser member (CREATEROLE), not a superuser.
+# Set from the secret on every run, so a run that stopped between creating the
+# secret and the user heals on re-run.
+g secrets versions access latest --secret "$name-db-owner" |
+  sed -n 's|^postgres://niceday_owner:\([^@]*\)@.*|\1|p' | sql_user_password niceday_owner
 if secret_put "$name-setup-token" "$(rand)"; then echo "created $name-setup-token"; fi
 grant_secret() { g secrets add-iam-policy-binding "$1" --member "serviceAccount:$(sa "$2")" --role roles/secretmanager.secretAccessor >/dev/null; }
 grant_secret "$name-db-api" api

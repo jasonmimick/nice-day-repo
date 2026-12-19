@@ -131,8 +131,9 @@ Service Bus (Entra ID auth only), a storage account with version-level
 immutability (no shared keys, no public access), Log Analytics, one managed
 identity per role with access to only its own secrets.
 
-Upgrade: redeploy with a new `imageTag` (generated passwords rotate on every
-redeploy; `migrate` updates the logins first). Remove: delete the resource group;
+Upgrade: redeploy with a new `imageTag`. The app logins' passwords and the setup
+token are created once and kept; only the migration owner's password rotates on
+each redeploy, and `migrate` runs on every deployment before the apps update. Remove: delete the resource group;
 Key Vault stays soft-deleted for 90 days (purge protection), and locked audit blobs
 block deleting the storage account until their retention ends.
 
