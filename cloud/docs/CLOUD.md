@@ -93,7 +93,7 @@ Minimal on purpose; everything else has a default.
 | `HostedZoneId` | empty | Optional Route 53 zone for `DomainName` |
 | `Size` | `small` | `small` / `medium` / `large`, see below |
 | `ImageTag` | the template's release version | Pin or upgrade the image |
-| `SmtpHost`, `SmtpPort`, `SmtpFrom`, `SmtpUser`, `SmtpPassword` | empty, 587 | Optional sign-in mail (e.g. Amazon SES SMTP). The password goes to Secrets Manager; the tasks get an egress rule for the port. Without them no magic link is sent, so set up SSO right after `/setup` |
+| `SmtpHost`, `SmtpPort`, `SmtpFrom`, `SmtpUser`, `SmtpPassword` | empty, 587 | Optional sign-in mail (e.g. Amazon SES SMTP). The password goes to Secrets Manager; the tasks get an egress rule for the port (443 is refused). The api reads the password at start: after changing only `SmtpPassword`, force a new deployment of the api service. Without them no magic link is sent, so set up SSO right after `/setup` |
 
 The release bucket holding templates must allow public `GetObject` on the template
 path only (no listing); quick-create works from any region with one bucket.

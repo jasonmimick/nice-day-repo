@@ -60,6 +60,9 @@ func newMailer(ctx context.Context, c config, p cloud.Provider, log *slog.Logger
 		}
 		return &fileMailer{path: c.MailFile}, nil
 	}
+	if c.noMail {
+		return dropMailer{log: log}, nil
+	}
 	if c.hosted() {
 		log.Warn("no mailer configured (NICEDAY_SMTP_ADDR or NICEDAY_MAIL_FILE): sign-in and signup links are not sent")
 	} else {

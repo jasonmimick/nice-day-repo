@@ -65,11 +65,24 @@ func spa(dir string, mux *http.ServeMux) http.Handler {
 			}
 		}
 		if p == "/healthz" {
+			if allow := allowedMethods(mux, r); len(allow) > 0 {
+				w.Header().Set("Allow", strings.Join(allow, ", "))
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
+			// The console answers GET and HEAD; a route such as POST /setup
+			// may accept more on the same path.
+			allow := []string{http.MethodGet, http.MethodHead}
+			for _, m := range allowedMethods(mux, r) {
+				if m != http.MethodGet && m != http.MethodHead {
+					allow = append(allow, m)
+				}
+			}
+			w.Header().Set("Allow", strings.Join(allow, ", "))
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}

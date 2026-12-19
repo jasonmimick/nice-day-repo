@@ -115,7 +115,9 @@ func serve(ctx context.Context, c config, role string, log *slog.Logger) error {
 		d.pathKey = fleet.OrgPathKey([]byte(k.Reveal()))
 	}
 	if role != "worker" {
-		if d.ident, d.keys, err = newIdentity(ctx, c, db, prov, d.auditPG, log); err != nil {
+		ic := c
+		ic.noMail = role == "ingest"
+		if d.ident, d.keys, err = newIdentity(ctx, ic, db, prov, d.auditPG, log); err != nil {
 			return fmt.Errorf("identity: %w", err)
 		}
 	}

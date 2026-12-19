@@ -40,6 +40,9 @@ type config struct {
 	SMTPAddr, SMTPFrom, SMTPUser, SMTPPasswordSecret string
 	MailFile                                         string
 	AuditArchiveDays                                 int
+	// noMail: the ingest role, whose identity only checks API keys and sends
+	// no mail, so it needs no mailer and should not warn about one.
+	noMail bool
 }
 
 func loadConfig(getenv func(string) string) config {

@@ -125,6 +125,11 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref SmtpFrom, ""]]
         AssertDescription: SmtpFrom is required when SmtpHost is set
+  SmtpPortNot443:
+    RuleCondition: !Not [!Equals [!Ref SmtpHost, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref SmtpPort, "443"]]
+        AssertDescription: SmtpPort 443 is not SMTP (use 465 or 587)
   SmtpUserNeedsPassword:
     RuleCondition: !Not [!Equals [!Ref SmtpUser, ""]]
     Assertions:
@@ -337,16 +342,9 @@ Resources:
       SecurityGroupEgress:
         - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: AWS APIs and image pulls }
         - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, CidrIp: 10.40.0.0/16, Description: Postgres }
-  AppToSmtp:
-    Type: AWS::EC2::SecurityGroupEgress
-    Condition: HasSmtp
-    Properties:
-      GroupId: !Ref AppSg
-      IpProtocol: tcp
-      FromPort: !Ref SmtpPort
-      ToPort: !Ref SmtpPort
-      CidrIp: 0.0.0.0/0
-      Description: SMTP (sign-in mail)
+        # Inline, not an AWS::EC2::SecurityGroupEgress: an update to these inline
+        # rules would revoke a standalone rule on the same group.
+        - !If [HasSmtp, { IpProtocol: tcp, FromPort: !Ref SmtpPort, ToPort: !Ref SmtpPort, CidrIp: 0.0.0.0/0, Description: SMTP (sign-in mail) }, !Ref AWS::NoValue]
   AppFromAlb:
     Type: AWS::EC2::SecurityGroupIngress
     Properties:

@@ -33,6 +33,8 @@ func TestSPA(t *testing.T) {
 	mux.HandleFunc("POST /api/v1/orgs/{org}/fleets", ok)
 	mux.HandleFunc("PUT /v1/policy", ok)
 	mux.HandleFunc("/scim/v2/", ok)
+	mux.HandleFunc("POST /setup", ok)
+	mux.HandleFunc("GET /healthz", ok)
 	mux.Handle("/", spa(dir, mux))
 	h := securityHeaders(mux)
 	// raw: spa alone, for paths ServeMux would first redirect to a clean form.
@@ -64,6 +66,12 @@ func TestSPA(t *testing.T) {
 		{"GET", "/v1/policy", 405, "method_not_allowed", ""},
 		{"POST", "/scim/v2/Users", 200, "routed", ""},
 		{"POST", "/api/v1/nope", 404, "not_found", ""},
+		// A console path that is also a route: GET is the console, the
+		// route's method is routed, any other method lists both.
+		{"GET", "/setup", 200, "index", "no-cache"},
+		{"POST", "/setup", 200, "routed", ""},
+		{"PUT", "/setup", 405, "method not allowed", ""},
+		{"POST", "/healthz", 405, "method not allowed", ""},
 	} {
 		req := httptest.NewRequest(c.method, "http://x"+c.path, nil)
 		req.URL.Path = c.path
@@ -78,6 +86,9 @@ func TestSPA(t *testing.T) {
 		}
 		if rec.Code == 405 && strings.HasPrefix(c.path, "/api/") && rec.Header().Get("Allow") != "GET, HEAD, POST" {
 			t.Errorf("%s %s: Allow %q", c.method, c.path, rec.Header().Get("Allow"))
+		}
+		if want := map[string]string{"/setup": "GET, HEAD, POST", "/healthz": "GET, HEAD", "/fleets": "GET, HEAD"}[c.path]; rec.Code == 405 && want != "" && rec.Header().Get("Allow") != want {
+			t.Errorf("%s %s: Allow %q, want %q", c.method, c.path, rec.Header().Get("Allow"), want)
 		}
 		if rec.Header().Get("Content-Security-Policy") != consoleCSP || rec.Header().Get("Referrer-Policy") != "same-origin" ||
 			rec.Header().Get("Strict-Transport-Security") != "max-age=63072000; includeSubDomains" ||
@@ -175,6 +186,16 @@ func TestMailers(t *testing.T) {
 	}
 	if _, err := newMailer(ctx, config{SMTPAddr: "smtp.example.com:587", SMTPFrom: "x"}, cloud.Provider{}, log); err == nil {
 		t.Fatal("bad From accepted")
+	}
+	// No mailer: the api role warns; ingest (which sends no mail) stays quiet.
+	var buf strings.Builder
+	wlog := slog.New(slog.NewTextHandler(&buf, nil))
+	if _, err := newMailer(ctx, config{}, cloud.Provider{}, wlog); err != nil || !strings.Contains(buf.String(), "no mailer configured") {
+		t.Fatalf("api without a mailer: %v %q", err, buf.String())
+	}
+	buf.Reset()
+	if _, err := newMailer(ctx, config{noMail: true}, cloud.Provider{}, wlog); err != nil || buf.Len() != 0 {
+		t.Fatalf("ingest: %v %q", err, buf.String())
 	}
 }
 
