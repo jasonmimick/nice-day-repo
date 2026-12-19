@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nice Day Repo: curl brings it in. niceday takes it out.</title>
+<meta name="description" content="A free CLI that cleans up what AI coding agents leave behind: worktrees, merged branches, temp folders. Nothing is deleted on the spot. Tow, release, crush.">
+<meta property="og:title" content="Nice Day Repo: curl brings it in. niceday takes it out.">
+<meta property="og:description" content="Free cleanup for AI agent leftovers, with an undo. Agents can call it themselves.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://github.com/jasonmimick/nice-day-repo">
+<meta property="og:image" content="https://jasonmimick.github.io/nice-day-repo/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cg fill='none' stroke='%230b6bcb' stroke-width='9' stroke-linecap='round'%3E%3Cpath d='M60 8v20'/%3E%3Ccircle cx='60' cy='36' r='8'/%3E%3Cpath d='M60 46v14M22 66a38 38 0 0 0 76 0l-10 8'/%3E%3C/g%3E%3Cg fill='%230b6bcb'%3E%3Ccircle cx='44' cy='64' r='5'/%3E%3Ccircle cx='76' cy='64' r='5'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root {
+  --ink: #16181d;
+  --muted: #545b66;
+  --paper: #fbfaf6;
+  --line: #dcd8cc;
+  --blue: #0b6bcb;
+  --blue-dark: #084f96;
+  --ticket: #ffe27a;
+  --ticket-edge: #e6c54a;
+  --asphalt: #23262c;
+  --code-bg: #1b1d22;
+  --code-ink: #e8e6df;
+  --ok: #2f8a4c;
+  --warn: #b0640c;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  font: 17px/1.55 var(--sans);
+  color: var(--ink);
+  background: var(--paper);
+}
+a { color: var(--blue); }
+a:hover { color: var(--blue-dark); }
+.wrap { max-width: 860px; margin: 0 auto; padding: 0 20px; }
+code, pre, kbd { font-family: var(--mono); font-size: 0.88em; }
+:not(pre) > code { background: #efece3; padding: 0.1em 0.35em; border-radius: 4px; }
+
+/* top bar */
+.top { display: flex; align-items: center; justify-content: space-between; padding: 14px 0; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--ink); text-decoration: none; }
+.brand svg { width: 34px; height: 34px; }
+.top nav a { margin-left: 16px; font-size: 15px; }
+
+/* hero */
+.hero { padding: 28px 0 40px; }
+.hero .ticket { margin-top: 32px; }
+.kicker { font-family: var(--mono); font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+h1 { font-size: clamp(30px, 7.5vw, 52px); line-height: 1.08; margin: 0 0 16px; letter-spacing: -0.02em; }
+h1 .out { color: var(--blue); }
+.lede { font-size: 19px; color: var(--muted); max-width: 40em; margin: 0 0 26px; }
+
+/* parking ticket */
+.ticket {
+  position: relative;
+  background: var(--ticket);
+  border: 2px solid var(--ticket-edge);
+  border-radius: 6px;
+  padding: 18px 20px 16px;
+  max-width: 440px;
+  transform: rotate(-1.2deg);
+  box-shadow: 0 8px 22px rgba(0,0,0,0.12);
+  font-family: var(--mono);
+  font-size: 14px;
+}
+.ticket::before {
+  content: "";
+  position: absolute; left: 0; right: 0; top: -2px; height: 10px;
+  background: radial-gradient(circle at 8px -2px, var(--paper) 6px, transparent 6.5px) 0 0 / 16px 10px repeat-x;
+}
+.ticket h2 { font-size: 13px; letter-spacing: 0.12em; margin: 4px 0 10px; text-transform: uppercase; }
+.ticket dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0 0 12px; }
+.ticket dt { color: #6a5612; }
+.ticket dd { margin: 0; word-break: break-word; }
+.ticket .quote { font-family: var(--sans); font-size: 17px; margin: 10px 0 0; border-top: 1px dashed #b89a2c; padding-top: 10px; }
+.ticket .quote b { display: block; }
+
+/* sections */
+section { padding: 36px 0; border-top: 1px solid var(--line); }
+h2.sec { font-size: 26px; margin: 0 0 8px; letter-spacing: -0.01em; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+
+/* prompt box */
+.prompt {
+  border: 2px solid var(--blue);
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+.prompt-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: var(--blue); color: #fff; padding: 8px 12px; font-size: 14px; font-weight: 600;
+}
+.prompt pre {
+  margin: 0; padding: 14px; white-space: pre-wrap; word-break: break-word;
+  font-size: 13.5px; line-height: 1.5; max-height: 360px; overflow: auto;
+}
+button.copy {
+  font: 600 14px var(--sans);
+  background: #fff; color: var(--blue); border: 0; border-radius: 6px;
+  padding: 7px 14px; cursor: pointer; min-height: 36px;
+}
+button.copy:hover { background: #e8f1fb; }
+button.copy:focus-visible { outline: 3px solid var(--ticket); outline-offset: 2px; }
+.note { font-size: 15px; color: var(--muted); margin: 12px 0 0; }
+
+pre.term {
+  background: var(--code-bg); color: var(--code-ink);
+  border-radius: 8px; padding: 14px; overflow-x: auto; margin: 0;
+  font-size: 13.5px; line-height: 1.5;
+}
+pre.term .c { color: #8e95a1; }
+.term-wrap { position: relative; }
+.term-wrap button.copy { position: absolute; top: 8px; right: 8px; padding: 4px 10px; min-height: 30px; font-size: 13px; }
+.term-wrap pre.term { padding-right: 76px; }
+
+/* steps */
+.steps { display: grid; gap: 14px; grid-template-columns: 1fr; margin: 0; padding: 0; list-style: none; }
+.step { border: 1px solid var(--line); border-radius: 10px; padding: 16px; background: #fff; }
+.step h3 { margin: 0 0 6px; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+.step h3 code { background: none; padding: 0; color: var(--blue); font-size: 17px; }
+.step p { margin: 0; font-size: 15.5px; color: var(--muted); }
+.step svg { width: 30px; height: 30px; flex: none; }
+.step.crush h3 code { color: #a3342a; }
+
+/* rules */
+.rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; grid-template-columns: 1fr; }
+.rules li { padding: 10px 12px 10px 40px; background: #fff; border: 1px solid var(--line); border-radius: 8px; position: relative; font-size: 15.5px; }
+.rules li::before {
+  content: ""; position: absolute; left: 12px; top: 50%; width: 18px; height: 18px; margin-top: -9px;
+  border-radius: 50%; background: #a3342a;
+  -webkit-mask: radial-gradient(circle, transparent 5px, #000 5.5px);
+          mask: radial-gradient(circle, transparent 5px, #000 5.5px);
+}
+.rules li::after {
+  content: ""; position: absolute; left: 13px; top: 50%; width: 16px; height: 2.5px; margin-top: -1px;
+  background: #a3342a; transform: rotate(-45deg);
+}
+
+/* agents */
+.callers { display: grid; gap: 14px; grid-template-columns: 1fr; }
+.caller { border-left: 4px solid var(--blue); padding: 4px 0 4px 14px; }
+.caller h3 { margin: 0 0 4px; font-size: 17px; }
+.caller p { margin: 0; color: var(--muted); font-size: 15.5px; }
+
+.fleet ul { padding-left: 20px; margin: 12px 0 0; }
+.fleet li { margin: 4px 0; }
+
+footer { padding: 30px 0 50px; border-top: 1px solid var(--line); color: var(--muted); font-size: 15px; }
+footer .sign { font-family: var(--mono); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; }
+
+.btn {
+  display: inline-block; background: var(--asphalt); color: #fff; text-decoration: none;
+  padding: 10px 16px; border-radius: 8px; font-weight: 600; margin: 4px 8px 4px 0;
+}
+.btn:hover { color: #fff; background: #000; }
+.btn.alt { background: transparent; color: var(--ink); border: 2px solid var(--ink); padding: 8px 14px; }
+
+@media (min-width: 700px) {
+  .hero .ticket { margin-top: 0; }
+  .hero-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 32px; align-items: center; }
+  .steps { grid-template-columns: repeat(2, 1fr); }
+  .rules { grid-template-columns: repeat(2, 1fr); }
+  .callers { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 420px) {
+  .top nav a.hide-sm { display: none; }
+  .ticket { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="https://github.com/jasonmimick/nice-day-repo">
+      <svg viewBox="0 0 120 120" aria-hidden="true">
+        <g fill="none" stroke="#0b6bcb" stroke-width="9" stroke-linecap="round">
+          <path d="M60 8v20"/><circle cx="60" cy="36" r="8"/>
+          <path d="M60 46v14M22 66a38 38 0 0 0 76 0l-10 8"/>
+        </g>
+        <g fill="#0b6bcb"><circle cx="44" cy="64" r="5"/><circle cx="76" cy="64" r="5"/></g>
+      </svg>
+      Nice Day Repo
+    </a>
+    <nav>
+      <a class="hide-sm" href="#how">How it works</a>
+      <a href="https://github.com/jasonmimick/nice-day-repo">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="hero hero-grid">
+    <div>
+      <p class="kicker">Free &middot; Open source &middot; Apache-2.0</p>
+      <h1>curl brings it in.<br><span class="out">niceday takes it out.</span></h1>
+      <p class="lede">A small, free CLI that cleans up what AI coding agents leave behind:
+        git worktrees, merged agent branches, temp folders. Agents can call it themselves.
+        Nothing is deleted on the spot.</p>
+      <a class="btn" href="#install">Install</a>
+      <a class="btn alt" href="https://github.com/jasonmimick/nice-day-repo">View on GitHub</a>
+    </div>
+
+    <div class="ticket" role="note" aria-label="Example tow notice">
+      <h2>Notice of tow</h2>
+      <dl>
+        <dt>Item</dt><dd>~/code/app-agent-12</dd>
+        <dt>Kind</dt><dd>worktree, 1.4 GB</dd>
+        <dt>Idle</dt><dd>16 days</dd>
+        <dt>Reason</dt><dd>idle and clean</dd>
+        <dt>Release</dt><dd>niceday release &lt;id&gt;</dd>
+      </dl>
+      <p class="quote">"They took my worktree!?"<b>Yes. You weren't using it. Have a nice day.</b></p>
+    </div>
+  </div>
+</div>
+
+<main class="wrap">
+
+  <section id="install">
+    <h2 class="sec">Don't curl it. Tell your agent.</h2>
+    <p class="sub">Paste this into Claude Code, Codex, Cursor, or any AI tool that can run
+      commands. Your agent reads the README, installs, scans read-only, and asks before towing.</p>
+
+    <div class="prompt">
+      <div class="prompt-head">
+        <span>Prompt for your agent</span>
+        <button class="copy" type="button" data-copy="prompt-text">Copy</button>
+      </div>
+<pre id="prompt-text">Help me clean up what my AI coding agents left behind, using Nice Day Repo:
+https://github.com/jasonmimick/nice-day-repo
+
+1. Read its README. If niceday isn't installed, install it with:
+   curl -fsSL https://raw.githubusercontent.com/jasonmimick/nice-day-repo/main/install.sh | sh
+   If it says the folder is not on my PATH, use the full path it prints.
+2. Ask me which folder my code is in, then run: niceday scan &lt;folder&gt;
+   This is read-only.
+3. Tell me in plain words what you found, how much space it uses, and anything
+   marked "review" that might be unsaved work.
+4. Ask me before towing. If I say yes, run: niceday tow &lt;folder&gt; --yes
+   Then show me how to undo it with: niceday release &lt;id&gt;
+
+Never run niceday crush, and never delete anything yourself.</pre>
+    </div>
+    <p class="note">Nothing moves until you say yes, and anything towed can be put back.</p>
+
+    <h3>Or install it yourself</h3>
+    <p class="sub">macOS or Linux, with git. One file, to <code>~/.local/bin</code>, after a checksum check.</p>
+    <div class="term-wrap">
+      <button class="copy" type="button" data-copy="curl-text">Copy</button>
+<pre class="term" id="curl-text">curl -fsSL https://raw.githubusercontent.com/jasonmimick/nice-day-repo/main/install.sh | sh</pre>
+    </div>
+  </section>
+
+  <section id="how">
+    <h2 class="sec">Tow, release, crush</h2>
+    <p class="sub">It works like a tow lot. Disk space comes back at crush, not at tow.
+      That's the price of an undo.</p>
+    <ol class="steps">
+      <li class="step">
+        <h3>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="13" cy="13" r="8" fill="none" stroke="#0b6bcb" stroke-width="3"/><path d="M19 19l8 8" stroke="#0b6bcb" stroke-width="3" stroke-linecap="round"/></svg>
+          <code>scan</code>
+        </h3>
+        <p>Read-only. Sorts everything into <b>tow</b>, <b>review</b> (a person should look)
+          and <b>keep</b>.</p>
+      </li>
+      <li class="step">
+        <h3>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="12" width="17" height="10" rx="2" fill="#0b6bcb"/><path d="M19 15h5l4 4v3h-9z" fill="#0b6bcb"/><circle cx="8" cy="24" r="3" fill="#16181d"/><circle cx="23" cy="24" r="3" fill="#16181d"/><path d="M6 12V6l8 6" fill="none" stroke="#16181d" stroke-width="2"/></svg>
+          <code>tow</code>
+        </h3>
+        <p>Moves idle items into an impound lot under <code>~/.niceday</code>. A worktree
+          moves with its git entry, so it can come back.</p>
+      </li>
+      <li class="step">
+        <h3>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M8 16a8 8 0 1 0 3-6.2" fill="none" stroke="#2f8a4c" stroke-width="3" stroke-linecap="round"/><path d="M6 5v6h6" fill="none" stroke="#2f8a4c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <code>release</code>
+        </h3>
+        <p><code>niceday release &lt;id&gt;</code> puts an item back where it was.</p>
+      </li>
+      <li class="step crush">
+        <h3>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="4" width="22" height="6" rx="1" fill="#a3342a"/><path d="M16 10v6" stroke="#a3342a" stroke-width="3"/><rect x="4" y="20" width="24" height="8" rx="1" fill="#16181d"/></svg>
+          <code>crush</code>
+        </h3>
+        <p>Deletes lot items held longer than 7 days. The only step that deletes anything.</p>
+      </li>
+    </ol>
+
+    <div class="term-wrap" style="margin-top:20px">
+<pre class="term"><span class="c">$ niceday scan ~/code</span>
+VERDICT  KIND      SIZE    ITEM
+tow      worktree  1.4 GB  ~/code/app-agent-12
+tow      ghost     0 B     /tmp/agent/pr-296
+review   worktree  1.4 GB  ~/code/app-agent-7
+review   worktree  11 MB   ~/code/app-agent-9
+
+2 to tow (1.4 GB), 2 to review (1.4 GB), 9 kept.</pre>
+    </div>
+    <p class="note">Shortened example output.</p>
+  </section>
+
+  <section id="safety">
+    <h2 class="sec">What it won't tow</h2>
+    <p class="sub">When unsure, the verdict is <b>review</b>. Losing work is worse than leaving clutter.
+      Every item is checked again just before it moves.</p>
+    <ul class="rules">
+      <li>Anything with uncommitted changes</li>
+      <li>Commits that are on no branch</li>
+      <li>Ignored files it doesn't recognize as build output, like <code>.env</code></li>
+      <li>Anything used recently, or a running process's working directory</li>
+      <li>Locked worktrees, and anything with a <code>.niceday-keep</code> file</li>
+      <li>Branches that aren't merged, or don't look like an agent made them</li>
+      <li>Your main checkout</li>
+    </ul>
+  </section>
+
+  <section id="agents">
+    <h2 class="sec">Agents call it</h2>
+    <p class="sub">curl works because every tool can call it without thinking. Same idea, other direction.</p>
+    <div class="callers">
+      <div class="caller">
+        <h3><code>claim</code> / <code>done</code></h3>
+        <p>An agent claims a worktree when it starts and marks it done at the end. Claimed
+          items are kept. Done items wait 1 hour, then get every safety check.</p>
+      </div>
+      <div class="caller">
+        <h3><code>niceday mcp</code></h3>
+        <p>A local MCP server: scan, lot, claim, done, tow, release. There is no crush
+          tool, so an agent can't permanently delete anything through it.</p>
+      </div>
+      <div class="caller">
+        <h3>Claude Code plugin</h3>
+        <p>Claims on session start, marks done on session end. Cleanup follows the
+          work, not a timer.</p>
+      </div>
+    </div>
+    <p class="note">Build an agent harness or worktree manager? Call <code>niceday done</code>
+      when a task ends, instead of <code>rm -rf</code>. Your users get an undo.</p>
+  </section>
+
+  <section id="fleet" class="fleet">
+    <h2 class="sec">Run it across a fleet</h2>
+    <p class="sub">For many machines running agents, the same binary is the server and the node.</p>
+    <ul>
+      <li>The server holds the policy and shows what every node found.</li>
+      <li>Each node decides locally. The server can't choose which folders a node looks at.</li>
+      <li>Nodes only observe until you turn towing on, and only tow if started with
+        <code>--allow-tow</code>.</li>
+      <li>Every tow and crush is written to an audit log.</li>
+    </ul>
+    <p class="note">Early software. Start in observe mode.</p>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p class="sign">Tow-away zone &middot; Unattended worktrees will be impounded</p>
+    <p>One Go binary, no dependencies. macOS and Linux. Free and open source under Apache-2.0.</p>
+    <p><a href="https://github.com/jasonmimick/nice-day-repo">GitHub</a> &middot;
+       <a href="https://github.com/jasonmimick/nice-day-repo/blob/main/docs/DESIGN.md">Design</a> &middot;
+       <a href="https://github.com/jasonmimick/nice-day-repo/issues">Issues</a></p>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll("button.copy").forEach(function (btn) {
+  btn.addEventListener("click", function () {
+    var text = document.getElementById(btn.getAttribute("data-copy")).textContent;
+    function done(ok) {
+      var old = btn.textContent;
+      btn.textContent = ok ? "Copied" : "Select and copy";
+      setTimeout(function () { btn.textContent = old; }, 1600);
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+    } else {
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "absolute"; ta.style.left = "-9999px";
+      document.body.appendChild(ta); ta.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) {}
+      document.body.removeChild(ta);
+      done(ok);
+    }
+  });
+});
+</script>
+</body>
+</html>
