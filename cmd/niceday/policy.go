@@ -59,7 +59,7 @@ func defaultConfig() Config {
 		seen[t] = true
 		// Claude Code uses claude-<uid>/<project>/<session>; one session is one item.
 		c.TempGlobs = append(c.TempGlobs, filepath.Join(t, "claude-[0-9]*/*/*"),
-			filepath.Join(t, "codex-*"), filepath.Join(t, "aider-*"), filepath.Join(t, "agent-*"))
+			filepath.Join(t, "codex-*"), filepath.Join(t, "aider-*"))
 	}
 	return c
 }

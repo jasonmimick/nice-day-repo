@@ -15,6 +15,9 @@ import (
 	"time"
 )
 
+// version is set by the release build.
+var version = "dev"
+
 const usage = `Nice Day Repo: cleans up after coding agents.
 
   niceday scan  [folder...]         show what was left behind (read-only)
@@ -129,6 +132,9 @@ func run(cmd string, args []string) error {
 			return n.cycle()
 		}
 		n.run(*every)
+		return nil
+	case "version", "--version":
+		fmt.Println("niceday", version)
 		return nil
 	case "help", "-h", "--help":
 		fmt.Print(usage)

@@ -6,6 +6,8 @@ period. One Go binary, standard library only. The same binary is the local CLI, 
 fleet node and the fleet server.
 
 Read [docs/DESIGN.md](docs/DESIGN.md) before changing a verdict rule.
+[docs/DESIGN-integrations.md](docs/DESIGN-integrations.md) is the draft plan for MCP and
+product integrations; none of it is built.
 
 ## Layout (`cmd/niceday/`)
 
@@ -20,6 +22,11 @@ Read [docs/DESIGN.md](docs/DESIGN.md) before changing a verdict rule.
 
 - `go test -race ./...`
 - `go run ./cmd/niceday scan <folder>` (read-only)
+
+## Release
+
+Push a tag such as `v0.1.0`. GitHub Actions builds the binaries that `install.sh`
+downloads. Asset names in `release.yml` and `install.sh` must match.
 
 ## Rules
 

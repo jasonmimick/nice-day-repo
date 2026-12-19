@@ -21,13 +21,41 @@ review   worktree  11 MB   22 days ago  ~/code/app-agent-9     5 uncommitted cha
 
 (Example output.)
 
-## Install
+## Get started
 
-Needs Go 1.24+ and git, on macOS or Linux.
+Paste this into Claude Code, Codex, Cursor, or any AI tool that can run commands:
+
+```text
+Help me clean up what my AI coding agents left behind, using Nice Day Repo:
+https://github.com/jasonmimick/nice-day-repo
+
+1. Read its README. If niceday isn't installed, install it with:
+   curl -fsSL https://raw.githubusercontent.com/jasonmimick/nice-day-repo/main/install.sh | sh
+   If it says the folder is not on my PATH, use the full path it prints.
+2. Ask me which folder my code is in, then run: niceday scan <folder>
+   This is read-only.
+3. Tell me in plain words what you found, how much space it uses, and anything
+   marked "review" that might be unsaved work.
+4. Ask me before towing. If I say yes, run: niceday tow <folder> --yes
+   Then show me how to undo it with: niceday release <id>
+
+Never run niceday crush, and never delete anything yourself.
+```
+
+Nothing moves until you say yes, and anything towed can be put back.
+
+## Install it yourself
+
+On macOS or Linux, with git:
 
 ```sh
-go install github.com/jasonmimick/nice-day-repo/cmd/niceday@latest
+curl -fsSL https://raw.githubusercontent.com/jasonmimick/nice-day-repo/main/install.sh | sh
 ```
+
+It installs one file, to `~/.local/bin`, after checking its checksum. There is nothing
+else to install. To remove it, delete that file and, once your lot is empty, `~/.niceday`.
+With Go, you can build it yourself:
+`go install github.com/jasonmimick/nice-day-repo/cmd/niceday@latest`
 
 ## Use
 
