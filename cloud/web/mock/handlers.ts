@@ -112,7 +112,8 @@ export function createMock(opts: { signedIn?: boolean } = {}) {
     const m = req.method.toUpperCase()
     const q = u.searchParams
     let body: Record<string, unknown> = {}
-    if (req.body) {
+    const form = (req.headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')
+    if (req.body && !form) {
       try {
         body = JSON.parse(req.body) as Record<string, unknown>
       } catch {
@@ -131,7 +132,12 @@ export function createMock(opts: { signedIn?: boolean } = {}) {
       return json(200, { next: 'check_email' })
     }
     if (path === '/auth/signup' && m === 'POST') return { status: 202, headers: { 'X-Request-Id': rid() } }
+    // D-22: GET only shows a confirm page; the POST from that page signs in.
     if (path.startsWith('/auth/magic/') && m === 'GET') {
+      const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head><body><main><h1>Sign in to Nice Day Cloud</h1><form method="post" action="${path}"><input type="hidden" name="confirm" value="mock-confirm"><button type="submit">Continue</button></form></main></body></html>`
+      return { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }, body: page }
+    }
+    if (path.startsWith('/auth/magic/') && m === 'POST') {
       signedIn = true
       return { status: 302, headers: { Location: '/', ...sessionCookie(true) } }
     }
@@ -424,6 +430,7 @@ export function createMock(opts: { signedIn?: boolean } = {}) {
           kind,
           enabled: typeof body.enabled === 'boolean' ? body.enabled : prev?.enabled,
           jit_role: body.jit_role === undefined ? prev?.jit_role : ((body.jit_role as string | null) ?? undefined),
+          group_roles: body.group_roles === undefined ? prev?.group_roles : (body.group_roles as Record<string, 'admin' | 'viewer' | 'auditor'>),
           oidc: kind === 'oidc' ? { issuer: oidc?.issuer ?? prev?.oidc?.issuer, client_id: oidc?.client_id ?? prev?.oidc?.client_id, redirect_uri: `https://app.us.niceday.example/auth/oidc/${prev?.id ?? 'new'}/callback` } : undefined,
           saml: kind === 'saml' ? { sp_entity_id: 'https://app.us.niceday.example/saml', acs_url: 'https://app.us.niceday.example/auth/saml/x/acs', metadata_url: 'https://app.us.niceday.example/auth/saml/x/metadata' } : undefined,
         }

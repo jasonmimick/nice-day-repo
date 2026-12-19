@@ -359,9 +359,19 @@ export interface paths {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                token: string;
+            };
             cookie?: never;
         };
+        /**
+         * Magic-link landing page; never consumes the link
+         * @description Mail scanners and link previewers fetch links, so GET only shows a
+         *     confirm page and sets a `__Host-nd_magic` confirm cookie (SameSite=Strict,
+         *     HttpOnly; `nd_magic` on plain-http localhost). The page's form POSTs the
+         *     same confirm value back (double submit). With `Accept: application/json`
+         *     the answer is the next step instead of HTML. It never touches the database.
+         */
         get: {
             parameters: {
                 query?: never;
@@ -373,18 +383,94 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description session cookie set; redirect to console */
+                /** @description confirm page (or the next step as JSON) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/html": string;
+                        "application/json": {
+                            /** @enum {string} */
+                            next: "confirm";
+                            /** @enum {string} */
+                            method: "POST";
+                            /**
+                             * Format: uri
+                             * @description absolute URL to POST to
+                             */
+                            action: string;
+                            /** @description value to post back; equals the confirm cookie */
+                            confirm: string;
+                        };
+                    };
+                };
+                401: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        /**
+         * Consume the magic link and sign in (or create the org for a signup link)
+         * @description Needs the confirm cookie set by GET and the same value in the body, and a
+         *     same-origin request (`Origin` / `Sec-Fetch-Site`), so a foreign page cannot
+         *     consume a link (login CSRF). Single use; links expire after 15 minutes.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    token: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/x-www-form-urlencoded": {
+                        confirm: string;
+                    };
+                    "application/json": {
+                        confirm: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description session cookie set; redirect to the console */
                 302: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                401: components["responses"]["Error"];
+                /** @description link unknown, used or expired */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description confirm cookie or value missing or wrong, or cross-site request */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description signup link: the org slug was taken meanwhile */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
             };
         };
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -489,6 +575,46 @@ export interface paths {
                         "application/samlmetadata+xml": string;
                     };
                 };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/saml/{connection}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * SP-initiated SAML login (the redirect_url of /auth/login for SAML orgs)
+         * @description Creates an AuthnRequest, stores its ID (must come back as InResponseTo) bound to this browser by an `nd_saml_req` cookie, and redirects to the IdP.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    connection: components["parameters"]["Connection"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description redirect to the IdP */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                404: components["responses"]["Error"];
             };
         };
         put?: never;
@@ -877,6 +1003,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Console sessions only; an API key gets 403 (keys have no user). */
         get: {
             parameters: {
                 query?: never;
@@ -896,6 +1023,7 @@ export interface paths {
                     };
                 };
                 401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
             };
         };
         put?: never;
@@ -942,7 +1070,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** @description owner/admin. `force_observe` (kill switch), `path_mode`, `audit_retention_days` (owner). `sso_enforced` is set only through PUT .../sso (builder D), which checks for an enabled connection */
+        /** @description `name`, `force_observe` (kill switch) and `path_mode` need `policy.write` (owner, admin); `audit_retention_days` needs `org.admin` (owner). `path_mode: hashed` or `none` is 422 on a server without a path key. `sso_enforced` is set only through PUT .../sso (builder D), which checks for an enabled connection */
         patch: {
             parameters: {
                 query?: never;
@@ -1008,6 +1136,7 @@ export interface paths {
             };
         };
         put?: never;
+        /** @description The Free plan has one fleet; a second answers 402 `plan_limit`. */
         post: {
             parameters: {
                 query?: never;
@@ -1032,6 +1161,7 @@ export interface paths {
                         "application/json": components["schemas"]["Fleet"];
                     };
                 };
+                402: components["responses"]["Error"];
                 409: components["responses"]["Error"];
             };
         };
@@ -1621,6 +1751,7 @@ export interface paths {
             };
             cookie?: never;
         };
+        /** @description `from` and `to` are UTC dates, both inclusive. A principal with fleet bindings on several fleets and no org-wide role must pass `fleet` (422 otherwise). */
         get: {
             parameters: {
                 query: {
@@ -1646,6 +1777,7 @@ export interface paths {
                         "application/json": components["schemas"]["Metrics"];
                     };
                 };
+                422: components["responses"]["Error"];
             };
         };
         put?: never;
@@ -1686,9 +1818,11 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description ok */
+                /** @description ok. `format=csv` returns at most 1,000 rows per response; when there are more, `X-Next-Cursor` holds the cursor for the next page. */
                 200: {
                     headers: {
+                        /** @description csv only: cursor of the next page; absent on the last */
+                        "X-Next-Cursor"?: string;
                         [name: string]: unknown;
                     };
                     content: {
@@ -2207,6 +2341,7 @@ export interface paths {
                 };
             };
         };
+        /** @description Creates or updates the org's one connection. Fields left out keep their stored value (`oidc`/`saml` omitted keeps the IdP settings, an empty `oidc.client_secret` keeps the stored secret, `group_roles` omitted keeps the mapping, `jit_role` omitted keeps it and null clears it), so `{kind, enabled, sso_enforced}` flips those alone. A `kind` other than the stored one replaces the connection. */
         put: {
             parameters: {
                 query?: never;
@@ -2470,6 +2605,15 @@ export interface paths {
                         };
                     };
                 };
+                /** @description the org has no billing provider account */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
             };
         };
         delete?: never;
@@ -2670,6 +2814,8 @@ export interface components {
             /** @enum {string} */
             verdict: "tow" | "review" | "keep";
             reason: string;
+            /** @description path_mode hashed: HMAC-SHA256 of the path under the org's key (hex); path is then redacted */
+            path_hash?: string;
         };
         Action: {
             /** Format: date-time */
@@ -2722,7 +2868,7 @@ export interface components {
                 role?: components["schemas"]["Role"];
             }[];
             /** @description value for the X-Niceday-CSRF header */
-            csrf?: string;
+            csrf: string;
         };
         Org: {
             /** Format: uuid */
@@ -2899,7 +3045,7 @@ export interface components {
             kind: "s3" | "gcs" | "azblob" | "webhook";
             /** @description s3: bucket, prefix, region, role_arn (external id is generated by us and returned). gcs: bucket, prefix. azblob: account, container, prefix. webhook: url, format (json, splunk_hec, datadog). */
             config: Record<string, unknown>;
-            /** @description webhook HMAC secret or HEC token; stored encrypted, never returned */
+            /** @description webhook HMAC secret; also the Splunk HEC token or Datadog API key for those formats. Stored encrypted, never returned. Webhook URLs must not carry credentials or a query string (422) */
             secret?: string;
         };
         AuditSink: {
@@ -2993,6 +3139,10 @@ export interface components {
                     metadata_url?: string;
                 };
                 jit_role?: string;
+                /** @description IdP/SCIM group -> role */
+                group_roles?: {
+                    [key: string]: "admin" | "viewer" | "auditor";
+                };
             };
             domains?: components["schemas"]["Domain"][];
             scim_enabled?: boolean;

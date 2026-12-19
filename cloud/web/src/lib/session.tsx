@@ -2,7 +2,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, ApiError, onUnauthorized, type Schemas } from '../api'
 
-type Me = Schemas['Me']
+// The CSRF value stays inside the API client, never in React state.
+type Me = Omit<Schemas['Me'], 'csrf'>
 
 interface SessionState {
   status: 'loading' | 'signed_in' | 'signed_out' | 'error'

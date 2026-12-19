@@ -44,7 +44,9 @@ function Connection({ org, settings, onChange, onReload }: { org: string; settin
   const [metaXml, setMetaXml] = useState('')
   const [jit, setJit] = useState<'' | 'viewer' | 'auditor'>(c?.jit_role === 'viewer' || c?.jit_role === 'auditor' ? c.jit_role : '')
   const [enabled, setEnabled] = useState(c?.enabled ?? false)
-  const [groups, setGroups] = useState<{ group: string; role: 'admin' | 'viewer' | 'auditor' }[]>([])
+  const [groups, setGroups] = useState<{ group: string; role: 'admin' | 'viewer' | 'auditor' }[]>(() =>
+    Object.entries(c?.group_roles ?? {}).map(([group, role]) => ({ group, role })),
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
   const [notice, setNotice] = useState('')
@@ -58,9 +60,11 @@ function Connection({ org, settings, onChange, onReload }: { org: string; settin
     try {
       const body: Schemas['SsoConnectionInput'] = { kind, enabled, jit_role: jit || null }
       if (kind === 'oidc') body.oidc = { issuer: issuer.trim(), client_id: clientId.trim(), ...(clientSecret ? { client_secret: clientSecret } : {}) }
-      else body.saml = metaXml.trim() ? { idp_metadata_xml: metaXml.trim() } : { idp_metadata_url: metaUrl.trim() }
-      const gr = Object.fromEntries(groups.filter((g) => g.group.trim()).map((g) => [g.group.trim(), g.role]))
-      if (Object.keys(gr).length) body.group_roles = gr
+      else if (metaXml.trim()) body.saml = { idp_metadata_xml: metaXml.trim() }
+      else if (metaUrl.trim() || c?.kind !== 'saml') body.saml = { idp_metadata_url: metaUrl.trim() }
+      // else: no new metadata; the server keeps the stored IdP settings (C-4).
+      // The whole mapping is sent, so removing every row clears it (C-5).
+      body.group_roles = Object.fromEntries(groups.filter((g) => g.group.trim()).map((g) => [g.group.trim(), g.role]))
       onChange(await api.put('/api/v1/orgs/{org}/sso', { path: { org }, body }))
       setClientSecret('')
       setNotice('Saved. Test it from a private window before you enforce it.')

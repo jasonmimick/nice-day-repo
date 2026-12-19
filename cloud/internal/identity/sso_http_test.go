@@ -221,6 +221,25 @@ func TestSSOSettingsRules(t *testing.T) {
 	if m["sso_enforced"] != true {
 		t.Fatal(m)
 	}
+	// C-4: a PUT without oidc keeps the stored issuer, client and secret, and
+	// an omitted jit_role keeps its value; explicit null clears it.
+	// C-5: group_roles come back on GET.
+	e.expect(put(map[string]any{"kind": "oidc", "jit_role": "viewer", "group_roles": map[string]string{"Platform": "admin"},
+		"oidc": map[string]string{"issuer": idp.Issuer(), "client_id": "client-1"}}), 200)
+	m = e.expect(put(map[string]any{"kind": "oidc", "enabled": true, "sso_enforced": false}), 200).json(t)
+	c := m["connection"].(map[string]any)
+	if m["sso_enforced"] != false || c["enabled"] != true || c["jit_role"] != "viewer" ||
+		c["oidc"].(map[string]any)["client_id"] != "client-1" || c["group_roles"].(map[string]any)["Platform"] != "admin" {
+		t.Fatalf("keep semantics: %v", m)
+	}
+	if n := e.db.scalar(t, `SELECT count(*) FROM sso_connections WHERE org_id = $1 AND secret_ciphertext IS NOT NULL`, o.org); n != int64(1) {
+		t.Fatalf("stored secret dropped: %v", n)
+	}
+	m = e.expect(put(map[string]any{"kind": "oidc", "jit_role": nil}), 200).json(t)
+	if _, ok := m["connection"].(map[string]any)["jit_role"]; ok {
+		t.Fatalf("jit_role null kept: %v", m)
+	}
+	e.expect(put(map[string]any{"kind": "saml", "enabled": true}), 422) // nothing stored to keep
 	// Secrets never come back.
 	if strings.Contains(string(e.do("GET", "/api/v1/orgs/acme/sso", nil, o.c).body), "secret-1") {
 		t.Fatal("client secret returned")
@@ -230,7 +249,7 @@ func TestSSOSettingsRules(t *testing.T) {
 	if e.db.scalar(t, `SELECT sso_enforced FROM orgs WHERE id = $1`, o.org).(bool) {
 		t.Fatal("still enforced")
 	}
-	if e.auditCount(o.org, "sso.update") != 1 || e.auditCount(o.org, "sso.delete") != 1 {
+	if e.auditCount(o.org, "sso.update") != 4 || e.auditCount(o.org, "sso.delete") != 1 {
 		t.Fatal("sso changes not audited")
 	}
 }

@@ -39,6 +39,11 @@ func (s *Service) ssoSettings(ctx context.Context, tx store.Tx) (map[string]any,
 		if jit != nil {
 			c["jit_role"] = *jit
 		}
+		gr, err := groupRoles(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		c["group_roles"] = gr
 		if kind == "oidc" {
 			c["oidc"] = map[string]string{"issuer": cfg.Issuer, "client_id": cfg.ClientID,
 				"redirect_uri": s.cfg.PublicURL + "/auth/oidc/" + id + "/callback"}
@@ -60,6 +65,24 @@ func (s *Service) ssoSettings(ctx context.Context, tx store.Tx) (map[string]any,
 	}
 	out["scim_enabled"], out["sso_enforced"] = scim, enforced
 	return out, nil
+}
+
+// groupRoles is the org's IdP/SCIM group -> role mapping (C-5).
+func groupRoles(ctx context.Context, tx store.Tx) (map[string]string, error) {
+	out := map[string]string{}
+	rows, err := tx.Query(ctx, `SELECT group_id, role FROM scim_group_roles WHERE org_id = $1`, string(tx.Org()))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var g, r string
+		if err := rows.Scan(&g, &r); err != nil {
+			return nil, err
+		}
+		out[g] = r
+	}
+	return out, rows.Err()
 }
 
 func (s *Service) handleSSOGet(w http.ResponseWriter, r *http.Request) {
@@ -92,10 +115,21 @@ type ssoInput struct {
 		MetadataURL string `json:"idp_metadata_url"`
 		MetadataXML string `json:"idp_metadata_xml"`
 	} `json:"saml"`
-	JITRole     *string           `json:"jit_role"`
+	JITRole     optRole           `json:"jit_role"`
 	GroupRoles  map[string]string `json:"group_roles"`
 	Enabled     *bool             `json:"enabled"`
 	SSOEnforced *bool             `json:"sso_enforced"`
+}
+
+// optRole tells an omitted jit_role (keep) from an explicit null (clear).
+type optRole struct {
+	Set bool
+	V   *string
+}
+
+func (o *optRole) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	return json.Unmarshal(b, &o.V)
 }
 
 // handleSSOPut creates or replaces the org's single SSO connection. It is the
@@ -117,7 +151,10 @@ func (s *Service) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cfg := connConfig{}
 	var secret string
+	keep := false // C-4: fields left out keep their stored value
 	switch {
+	case (in.Kind == "oidc" && in.OIDC == nil) || (in.Kind == "saml" && in.SAML == nil):
+		keep = true
 	case in.Kind == "oidc" && in.OIDC != nil:
 		cfg.Issuer, cfg.ClientID, secret = strings.TrimRight(in.OIDC.Issuer, "/"), in.OIDC.ClientID, in.OIDC.ClientSecret
 		if !safehttp.HTTPSOnly(cfg.Issuer) || cfg.ClientID == "" || len(cfg.ClientID) > 256 || len(secret) > 1024 {
@@ -147,7 +184,7 @@ func (s *Service) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", "kind oidc with oidc, or kind saml with saml")
 		return
 	}
-	if in.JITRole != nil && *in.JITRole != "viewer" && *in.JITRole != "auditor" {
+	if in.JITRole.V != nil && *in.JITRole.V != "viewer" && *in.JITRole.V != "auditor" {
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", "jit_role must be viewer, auditor or null")
 		return
 	}
@@ -165,17 +202,29 @@ func (s *Service) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `DELETE FROM sso_connections WHERE org_id = $1 AND kind <> $2`, org, in.Kind); err != nil {
 			return err
 		}
-		var id string
+		var id, oldCfg string
 		var enabled bool
 		var ct []byte
-		err := tx.QueryRow(ctx, `SELECT id::text, enabled, secret_ciphertext FROM sso_connections WHERE org_id = $1 AND kind = $2`,
-			org, in.Kind).Scan(&id, &enabled, &ct)
+		var jit *string
+		err := tx.QueryRow(ctx, `SELECT id::text, enabled, secret_ciphertext, config::text, jit_role FROM sso_connections WHERE org_id = $1 AND kind = $2`,
+			org, in.Kind).Scan(&id, &enabled, &ct, &oldCfg, &jit)
 		isNew := isNoRows(err)
 		if err != nil && !isNew {
 			return err
 		}
 		if isNew {
 			id = newUUID()
+		}
+		if keep {
+			if isNew {
+				msg = "kind oidc with oidc, or kind saml with saml"
+				return errInvalid
+			}
+			cfgJSON = []byte(oldCfg)
+			json.Unmarshal(cfgJSON, &cfg)
+		}
+		if in.JITRole.Set {
+			jit = in.JITRole.V
 		}
 		if in.Enabled != nil {
 			enabled = *in.Enabled
@@ -194,10 +243,10 @@ func (s *Service) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		}
 		if isNew {
 			_, err = tx.Exec(ctx, `INSERT INTO sso_connections (id, org_id, kind, config, secret_ciphertext, jit_role, enabled)
-				VALUES ($1::uuid, $2, $3, $4::jsonb, $5, $6, $7)`, id, org, in.Kind, string(cfgJSON), ct, in.JITRole, enabled)
+				VALUES ($1::uuid, $2, $3, $4::jsonb, $5, $6, $7)`, id, org, in.Kind, string(cfgJSON), ct, jit, enabled)
 		} else {
 			_, err = tx.Exec(ctx, `UPDATE sso_connections SET config = $3::jsonb, secret_ciphertext = $4, jit_role = $5, enabled = $6
-				WHERE org_id = $1 AND id = $2::uuid`, org, id, string(cfgJSON), ct, in.JITRole, enabled)
+				WHERE org_id = $1 AND id = $2::uuid`, org, id, string(cfgJSON), ct, jit, enabled)
 		}
 		if err != nil {
 			return err
@@ -237,7 +286,7 @@ func (s *Service) handleSSOPut(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `UPDATE orgs SET sso_enforced = $2 WHERE id = $1`, org, enforced); err != nil {
 			return err
 		}
-		data := map[string]any{"kind": in.Kind, "enabled": enabled, "sso_enforced": enforced, "jit_role": in.JITRole,
+		data := map[string]any{"kind": in.Kind, "enabled": enabled, "sso_enforced": enforced, "jit_role": jit,
 			"issuer": cfg.Issuer, "client_id": cfg.ClientID, "secret_changed": secret != "", "group_roles": in.GroupRoles}
 		if _, err := s.audit.Append(ctx, tx, event(r, actor(p), "sso.update", "sso_connection", id, data)); err != nil {
 			return err

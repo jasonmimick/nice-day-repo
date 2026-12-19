@@ -133,9 +133,12 @@ try {
     await page.getByRole('button', { name: 'Continue' }).click()
     await page.getByText('Check your email').waitFor()
     await check('login-check-email')
-    // SSO path: the mock IdP redirects back with a session
+    // SSO path: the mock IdP redirects back to a sign-in link, whose landing
+    // page (D-22) only signs in when its form is posted.
     await page.getByRole('button', { name: 'Use a different email' }).click()
     await page.getByLabel('Work email').fill('pat@sso.example')
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await page.waitForURL('**/auth/magic/**')
     await page.getByRole('button', { name: 'Continue' }).click()
     await page.waitForSelector('text=Disk reclaimed')
     await ctx.close()

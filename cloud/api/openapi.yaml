@@ -186,13 +186,50 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
         "429": {$ref: "#/components/responses/Error"}
   /auth/magic/{token}:
+    parameters: [{name: token, in: path, required: true, schema: {type: string}}]
     get:
       tags: [sso]
+      summary: Magic-link landing page; never consumes the link
+      description: |
+        Mail scanners and link previewers fetch links, so GET only shows a
+        confirm page and sets a `__Host-nd_magic` confirm cookie (SameSite=Strict,
+        HttpOnly; `nd_magic` on plain-http localhost). The page's form POSTs the
+        same confirm value back (double submit). With `Accept: application/json`
+        the answer is the next step instead of HTML. It never touches the database.
       security: []
-      parameters: [{name: token, in: path, required: true, schema: {type: string}}]
       responses:
-        "302": {description: session cookie set; redirect to console}
+        "200":
+          description: confirm page (or the next step as JSON)
+          content:
+            text/html: {schema: {type: string}}
+            application/json:
+              schema:
+                type: object
+                required: [next, method, action, confirm]
+                properties:
+                  next: {type: string, enum: [confirm]}
+                  method: {type: string, enum: [POST]}
+                  action: {type: string, format: uri, description: absolute URL to POST to}
+                  confirm: {type: string, description: value to post back; equals the confirm cookie}
         "401": {$ref: "#/components/responses/Error"}
+    post:
+      tags: [sso]
+      summary: Consume the magic link and sign in (or create the org for a signup link)
+      description: |
+        Needs the confirm cookie set by GET and the same value in the body, and a
+        same-origin request (`Origin` / `Sec-Fetch-Site`), so a foreign page cannot
+        consume a link (login CSRF). Single use; links expire after 15 minutes.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded: {schema: {type: object, required: [confirm], properties: {confirm: {type: string}}}}
+          application/json: {schema: {type: object, required: [confirm], additionalProperties: false, properties: {confirm: {type: string}}}}
+      responses:
+        "302": {description: session cookie set; redirect to the console}
+        "401": {description: "link unknown, used or expired", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: "confirm cookie or value missing or wrong, or cross-site request", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: "signup link: the org slug was taken meanwhile", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /auth/oidc/{connection}/start:
     get:
       tags: [sso]
@@ -213,6 +250,16 @@ paths:
       security: []
       parameters: [{$ref: "#/components/parameters/Connection"}]
       responses: {"200": {description: SP metadata, content: {application/samlmetadata+xml: {schema: {type: string}}}}}
+  /auth/saml/{connection}/start:
+    get:
+      tags: [sso]
+      summary: SP-initiated SAML login (the redirect_url of /auth/login for SAML orgs)
+      description: Creates an AuthnRequest, stores its ID (must come back as InResponseTo) bound to this browser by an `nd_saml_req` cookie, and redirects to the IdP.
+      security: []
+      parameters: [{$ref: "#/components/parameters/Connection"}]
+      responses:
+        "302": {description: redirect to the IdP}
+        "404": {$ref: "#/components/responses/Error"}
   /auth/saml/{connection}/acs:
     post:
       tags: [sso]
@@ -262,9 +309,11 @@ paths:
   /api/v1/me:
     get:
       tags: [org]
+      description: Console sessions only; an API key gets 403 (keys have no user).
       responses:
         "200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Me"}}}}
         "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /api/v1/orgs/{org}:
     parameters: [{$ref: "#/components/parameters/Org"}]
     get:
@@ -272,7 +321,7 @@ paths:
       responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Org"}}}}}
     patch:
       tags: [org]
-      description: "owner/admin. `force_observe` (kill switch), `path_mode`, `audit_retention_days` (owner). `sso_enforced` is set only through PUT .../sso (builder D), which checks for an enabled connection"
+      description: "`name`, `force_observe` (kill switch) and `path_mode` need `policy.write` (owner, admin); `audit_retention_days` needs `org.admin` (owner). `path_mode: hashed` or `none` is 422 on a server without a path key. `sso_enforced` is set only through PUT .../sso (builder D), which checks for an enabled connection"
       requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/OrgPatch"}}}}
       responses:
         "200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Org"}}}}
@@ -287,9 +336,11 @@ paths:
       responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/FleetList"}}}}}
     post:
       tags: [fleets]
+      description: The Free plan has one fleet; a second answers 402 `plan_limit`.
       requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/FleetCreate"}}}}
       responses:
         "201": {description: created, content: {application/json: {schema: {$ref: "#/components/schemas/Fleet"}}}}
+        "402": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
   /api/v1/orgs/{org}/fleets/{fleet}:
     parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}]
@@ -394,7 +445,10 @@ paths:
         - {name: to, in: query, required: true, schema: {type: string, format: date}}
         - {name: fleet, in: query, schema: {type: string}}
         - {name: group_by, in: query, schema: {type: string, enum: [day, fleet, node, agent], default: day}}
-      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Metrics"}}}}}
+      description: "`from` and `to` are UTC dates, both inclusive. A principal with fleet bindings on several fleets and no org-wide role must pass `fleet` (422 otherwise)."
+      responses:
+        "200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Metrics"}}}}
+        "422": {$ref: "#/components/responses/Error"}
 
   /api/v1/orgs/{org}/audit:
     parameters: [{$ref: "#/components/parameters/Org"}]
@@ -410,7 +464,12 @@ paths:
         - {name: from, in: query, schema: {type: string, format: date-time}}
         - {name: to, in: query, schema: {type: string, format: date-time}}
         - {name: format, in: query, schema: {type: string, enum: [json, csv], default: json}}
-      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/AuditList"}}, text/csv: {schema: {type: string}}}}}
+      responses:
+        "200":
+          description: "ok. `format=csv` returns at most 1,000 rows per response; when there are more, `X-Next-Cursor` holds the cursor for the next page."
+          headers:
+            X-Next-Cursor: {description: "csv only: cursor of the next page; absent on the last", schema: {type: string}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/AuditList"}}, text/csv: {schema: {type: string}}}
   /api/v1/orgs/{org}/audit/verify:
     parameters: [{$ref: "#/components/parameters/Org"}]
     get:
@@ -496,6 +555,7 @@ paths:
     get: {tags: [sso], description: owner only, responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/SsoSettings"}}}}}}
     put:
       tags: [sso]
+      description: "Creates or updates the org's one connection. Fields left out keep their stored value (`oidc`/`saml` omitted keeps the IdP settings, an empty `oidc.client_secret` keeps the stored secret, `group_roles` omitted keeps the mapping, `jit_role` omitted keeps it and null clears it), so `{kind, enabled, sso_enforced}` flips those alone. A `kind` other than the stored one replaces the connection."
       requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/SsoConnectionInput"}}}}
       responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/SsoSettings"}}}}, "422": {$ref: "#/components/responses/Error"}}
     delete: {tags: [sso], responses: {"204": {description: connection removed; sso_enforced turned off}}}
@@ -524,7 +584,11 @@ paths:
       responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Billing"}}}}}
   /api/v1/orgs/{org}/billing/portal:
     parameters: [{$ref: "#/components/parameters/Org"}]
-    post: {tags: [billing], responses: {"200": {description: provider portal URL, content: {application/json: {schema: {type: object, properties: {url: {type: string, format: uri}}}}}}}}
+    post:
+      tags: [billing]
+      responses:
+        "200": {description: provider portal URL, content: {application/json: {schema: {type: object, properties: {url: {type: string, format: uri}}}}}}
+        "409": {description: the org has no billing provider account, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /webhooks/stripe:
     post: {tags: [billing], security: [], description: Verified by Stripe signature header., responses: {"200": {description: ok}, "400": {description: bad signature}}}
   /webhooks/aws-marketplace:
@@ -630,6 +694,7 @@ components:
         last_used: {type: string, format: date-time}
         verdict: {type: string, enum: [tow, review, keep]}
         reason: {type: string}
+        path_hash: {type: string, description: "path_mode hashed: HMAC-SHA256 of the path under the org's key (hex); path is then redacted"}
     Action:
       type: object
       required: [time, action, id, kind, path, bytes]
@@ -655,7 +720,7 @@ components:
 
     Me:
       type: object
-      required: [user, org, role, orgs]
+      required: [user, org, role, orgs, csrf]
       properties:
         user: {type: object, required: [id, email], properties: {id: {type: string, format: uuid}, email: {type: string}, name: {type: string}}}
         org: {$ref: "#/components/schemas/Org"}
@@ -822,7 +887,7 @@ components:
         config:
           type: object
           description: "s3: bucket, prefix, region, role_arn (external id is generated by us and returned). gcs: bucket, prefix. azblob: account, container, prefix. webhook: url, format (json, splunk_hec, datadog)."
-        secret: {type: string, writeOnly: true, description: "webhook HMAC secret or HEC token; stored encrypted, never returned"}
+        secret: {type: string, writeOnly: true, description: "webhook HMAC secret; also the Splunk HEC token or Datadog API key for those formats. Stored encrypted, never returned. Webhook URLs must not carry credentials or a query string (422)"}
     AuditSink:
       type: object
       required: [id, kind, config, enabled]
@@ -907,6 +972,7 @@ components:
             oidc: {type: object, properties: {issuer: {type: string}, client_id: {type: string}, redirect_uri: {type: string}}}
             saml: {type: object, properties: {sp_entity_id: {type: string}, acs_url: {type: string}, metadata_url: {type: string}}}
             jit_role: {type: string}
+            group_roles: {type: object, additionalProperties: {type: string, enum: [admin, viewer, auditor]}, description: IdP/SCIM group -> role}
         domains: {type: array, items: {$ref: "#/components/schemas/Domain"}}
         scim_enabled: {type: boolean}
         sso_enforced: {type: boolean}
