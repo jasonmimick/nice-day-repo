@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const maxItems = 500
@@ -105,6 +107,17 @@ func (n *node) call(method, path string, body, out any) error {
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
+		// The server's short reason (such as "token is for node x"), printable only.
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 200))
+		msg := strings.Map(func(r rune) rune {
+			if !unicode.IsPrint(r) || r == utf8.RuneError {
+				return -1
+			}
+			return r
+		}, strings.SplitN(string(b), "\n", 2)[0])
+		if msg != "" {
+			return fmt.Errorf("%s %s: %s: %s", method, path, res.Status, msg)
+		}
 		return fmt.Errorf("%s %s: %s", method, path, res.Status)
 	}
 	if out != nil {
