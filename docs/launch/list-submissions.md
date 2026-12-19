@@ -31,7 +31,7 @@ for plugins that use them).
 Entry:
 
 ```markdown
-- [Nice Day Repo](https://github.com/jasonmimick/nice-day-repo) - Claude Code plugin and CLI that finds leftover agent worktrees, branches and temp folders and tows them to a reversible impound lot. Claims the session's worktree on SessionStart and marks it done on SessionEnd; never deletes, never tows unsaved work.
+- [Nice Day Repo](https://github.com/jasonmimick/nice-day-repo) - Claude Code plugin and CLI that finds leftover agent worktrees, branches and temp folders and tows them to a reversible impound lot. Claims the session's worktree on SessionStart and marks it done on SessionEnd; the plugin never deletes (no crush tool) and never tows unsaved work.
 ```
 
 Issue or PR body:

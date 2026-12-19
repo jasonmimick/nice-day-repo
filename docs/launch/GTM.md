@@ -269,7 +269,6 @@ These need Jason's accounts or decisions. Nothing in this branch does them.
 - [ ] **JASON:** Submit to TLDR, Console, Changelog.
 - [ ] **JASON:** Submit the Claude Code plugin and MCP registry entries
       (details in the items below).
-- [ ] **JASON:** Open the awesome-list PRs.
 - [ ] **JASON:** Send the harness integration asks.
 - [ ] **JASON:** Add the `herdr-plugin` topic once the Herdr plugin has run in a
       real Herdr.

@@ -86,8 +86,9 @@ returns a cost per install you are happy with.
    referring sites for 14 days; screenshot it weekly.
 2. **Release download counts.** The `gh api` one-liner in GTM.md sums
    downloads of the `niceday-*` assets. Record it before and after each
-   placement; the difference is the best install signal we have. It misses
-   `go install` and Homebrew-from-source users, and CI inflates it.
+   placement; the difference is the best install signal we have. Homebrew
+   installs count too (the formula downloads the same assets). It misses
+   `go install` users, and CI inflates it.
 3. **Stars and issues.** Stars per day from the repo page; issues opened by
    people outside the project.
 4. **Cost per install** = spend / (downloads after - downloads before),

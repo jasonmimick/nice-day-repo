@@ -75,7 +75,9 @@ awesome-list PRs.
 
 ## MCP Registry and binaries
 
-`server.json` is in the repo root. Fields to check against the live schema
+`server.json` is in the repo root. **It is a draft: `fileSha256` is 64 zeros and
+`niceday.mcpb` does not exist yet. Do not run `mcp-publisher publish` until both
+are real.** Fields to check against the live schema
 (unverified: check before submitting):
 
 - `name` is `io.github.jasonmimick/nice-day-repo`. The `io.github.<user>/`
