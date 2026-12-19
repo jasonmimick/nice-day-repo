@@ -8,9 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -29,30 +26,15 @@ import (
 )
 
 // identityService is what builder D's identity.Service provides
-// (docs/PLAN.md: Middleware() and Routes(mux)), plus the API-key
-// authenticator ingest needs for PUT /v1/policy and GET /v1/nodes.
+// (docs/PLAN.md: Middleware() and Routes(mux)), plus Wait for queued mail.
 type identityService interface {
 	Middleware() identity.Middleware
 	Routes(mux *http.ServeMux)
+	Wait()
 }
 
-// newIdentity is set by identity_wire.go once builder D's identity.New lands.
-// Until then the console API refuses every request (401) and ingest refuses
-// API keys; node tokens work.
-var newIdentity func(ctx context.Context, db store.DB, p cloud.Provider, a audit.Appender) (identityService, identity.Authenticator, error)
-
-type denyAll struct{}
-
-func (denyAll) Middleware() identity.Middleware {
-	return func(http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(`{"error":"unauthorized","message":"identity is not configured in this build"}` + "\n"))
-		})
-	}
-}
-func (denyAll) Routes(*http.ServeMux) {}
+// newIdentity builds identity; a variable so tests can replace it.
+var newIdentity = wireIdentity
 
 func billingProvider(name string) (billing.Provider, error) {
 	switch name {
@@ -77,35 +59,6 @@ func openDB(ctx context.Context, p cloud.Provider, name, what string, o store.Op
 }
 
 func healthz(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) }
-
-// securityHeaders are for the app host (console and API).
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "+
-			"connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		h.Set("X-Frame-Options", "DENY")
-		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// spa serves the console from dir, falling back to index.html for client routes.
-func spa(dir string) http.Handler {
-	fs := http.FileServer(http.Dir(dir))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := filepath.Join(dir, filepath.FromSlash(filepath.Clean("/"+r.URL.Path)))
-		if st, err := os.Stat(p); err != nil || st.IsDir() {
-			http.ServeFile(w, r, filepath.Join(dir, "index.html"))
-			return
-		}
-		fs.ServeHTTP(w, r)
-	})
-}
 
 // handlers builds the HTTP handler for a role. Exposed for tests.
 type deps struct {
@@ -147,7 +100,7 @@ func serve(ctx context.Context, c config, role string, log *slog.Logger) error {
 		return err
 	}
 	defer db.Close()
-	d := deps{db: db, prov: prov, auditPG: &audit.PG{DB: db}, ident: denyAll{}}
+	d := deps{db: db, prov: prov, auditPG: &audit.PG{DB: db}}
 	if d.bill, err = billingProvider(c.BillingProvider); err != nil {
 		return err
 	}
@@ -158,12 +111,10 @@ func serve(ctx context.Context, c config, role string, log *slog.Logger) error {
 		}
 		d.pathKey = fleet.OrgPathKey([]byte(k.Reveal()))
 	}
-	if newIdentity != nil && (role == "api" || role == "ingest" || role == "all") {
-		if d.ident, d.keys, err = newIdentity(ctx, db, prov, d.auditPG); err != nil {
+	if role != "worker" {
+		if d.ident, d.keys, err = newIdentity(ctx, c, db, prov, d.auditPG, log); err != nil {
 			return fmt.Errorf("identity: %w", err)
 		}
-	} else if role != "worker" {
-		log.Warn("identity is not wired in this build: the console API answers 401 and ingest refuses API keys")
 	}
 	d.exporter = &audit.Exporter{DB: db, Audit: d.auditPG, Objects: prov.Objects, KMS: prov.KMS, Log: log}
 
@@ -203,10 +154,11 @@ func serve(ctx context.Context, c config, role string, log *slog.Logger) error {
 			}()
 		}
 	}
-	var h http.Handler = api.RequestID(mux)
+	var h http.Handler = mux
 	if role == "api" || role == "all" {
-		h = securityHeaders(h)
+		h = securityHeaders(adminEmailOnly(c.AdminEmail, h))
 	}
+	h = clientIP(c.ClientIPHeader, api.RequestID(h))
 	srv := &http.Server{Addr: c.Addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
@@ -227,6 +179,9 @@ func serve(ctx context.Context, c config, role string, log *slog.Logger) error {
 		err = srv.Shutdown(sctx)
 	}
 	wg.Wait()
+	if d.ident != nil {
+		d.ident.Wait() // queued sign-in mail (D-23)
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -349,5 +304,3 @@ func (w *worker) meter(ctx context.Context) error {
 	}
 	return firstErr
 }
-
-var _ = strings.TrimSpace

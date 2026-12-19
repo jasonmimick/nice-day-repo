@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -27,7 +28,7 @@ import (
 
 var version = "dev"
 
-const usage = `usage: cloud <api|ingest|worker|retention|migrate up|migrate status|all|version>`
+const usage = `usage: cloud <api|ingest|worker|retention|migrate up|migrate status|all|version> [--web-dir DIR]`
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level()}))
@@ -62,6 +63,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, log *sl
 		}
 		return runMigrate(ctx, cfg, args[1], log)
 	case "api", "ingest", "worker", "all":
+		fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+		fs.StringVar(&cfg.WebDir, "web-dir", cfg.WebDir, "console build to serve (NICEDAY_WEB_DIR)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New(usage)
+		}
 		return serve(ctx, cfg, args[0], log)
 	case "retention":
 		return runRetention(ctx, cfg, log)

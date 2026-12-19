@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jasonmimick/nice-day-repo/cloud/internal/cloud"
+	"github.com/jasonmimick/nice-day-repo/cloud/internal/identity"
+	"github.com/jasonmimick/nice-day-repo/cloud/internal/redact"
+)
+
+func TestSPA(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "assets"), 0o755)
+	os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html>index"), 0o644)
+	os.WriteFile(filepath.Join(dir, "favicon.svg"), []byte("<svg/>"), 0o644)
+	os.WriteFile(filepath.Join(dir, "assets", "app-abc.js"), []byte("js"), 0o644)
+	os.WriteFile(filepath.Join(dir, ".env"), []byte("x"), 0o644)
+	h := securityHeaders(spa(dir))
+	for _, c := range []struct {
+		method, path string
+		code         int
+		body, cache  string
+	}{
+		{"GET", "/", 200, "index", "no-cache"},
+		{"GET", "/setup", 200, "index", "no-cache"},
+		{"GET", "/login", 200, "index", "no-cache"},
+		{"GET", "/fleets/ci/nodes/x", 200, "index", "no-cache"},
+		{"HEAD", "/fleets", 200, "", "no-cache"},
+		{"GET", "/favicon.svg", 200, "<svg/>", "no-cache"},
+		{"GET", "/assets/app-abc.js", 200, "js", "public, max-age=31536000, immutable"},
+		{"GET", "/assets/app-old.js", 404, "", ""},
+		{"GET", "/.env", 200, "index", "no-cache"},
+		{"GET", "/../../etc/passwd", 200, "index", "no-cache"},
+		{"GET", "/api/v1/nope", 404, "not_found", ""},
+		{"GET", "/v1/nope", 404, "not_found", ""},
+		{"GET", "/auth/nope", 404, "not_found", ""},
+		{"GET", "/scim/v2", 404, "not_found", ""},
+	} {
+		req := httptest.NewRequest(c.method, "http://x"+c.path, nil)
+		req.URL.Path = c.path
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.body) || rec.Header().Get("Cache-Control") != c.cache {
+			t.Errorf("%s %s: %d %q cache %q", c.method, c.path, rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
+		}
+		if rec.Header().Get("Content-Security-Policy") != consoleCSP || rec.Header().Get("Referrer-Policy") != "same-origin" ||
+			rec.Header().Get("Strict-Transport-Security") != "max-age=63072000; includeSubDomains" ||
+			rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: headers %v", c.path, rec.Header())
+		}
+	}
+	if strings.Contains(consoleCSP, "unsafe-inline") {
+		t.Fatal("CSP allows inline")
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	var got string
+	h := clientIP("X-Forwarded-For", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.RemoteAddr }))
+	for _, c := range []struct {
+		vals []string
+		want string
+	}{
+		{nil, "10.0.0.9:1234"},
+		{[]string{"203.0.113.7"}, "203.0.113.7:0"},
+		{[]string{"1.1.1.1, 203.0.113.7"}, "203.0.113.7:0"},     // left entries are client-supplied
+		{[]string{"1.1.1.1", "198.51.100.2 , "}, "198.51.100.2:0"}, // last header, last non-empty hop
+		{[]string{"203.0.113.7, evil"}, "10.0.0.9:1234"},         // malformed trusted hop: keep RemoteAddr
+		{[]string{"2001:db8::1"}, "[2001:db8::1]:0"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = "10.0.0.9:1234"
+		for _, v := range c.vals {
+			r.Header.Add("X-Forwarded-For", v)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		if got != c.want {
+			t.Errorf("%v: %s, want %s", c.vals, got, c.want)
+		}
+	}
+	// Unset header name: X-Forwarded-For is not trusted.
+	h = clientIP("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.RemoteAddr }))
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.0.9:1234"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4")
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	if got != "10.0.0.9:1234" {
+		t.Fatal(got)
+	}
+}
+
+func TestAdminEmailOnly(t *testing.T) {
+	var body string
+	h := adminEmailOnly("Owner@Example.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+	}))
+	post := func(b string) *httptest.ResponseRecorder {
+		body = ""
+		r := httptest.NewRequest("POST", "/setup", strings.NewReader(b))
+		r.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	if rec := post(`{"org_name":"A","org_slug":"a"}`); rec.Code != 200 || !strings.Contains(body, `"admin_email":"Owner@Example.com"`) {
+		t.Fatalf("fill: %d %s", rec.Code, body)
+	}
+	if rec := post(`{"org_name":"A","org_slug":"a","admin_email":"owner@example.com"}`); rec.Code != 200 || body == "" {
+		t.Fatalf("same address, other case: %d", rec.Code)
+	}
+	if rec := post(`{"org_name":"A","org_slug":"a","admin_email":"intruder@example.com"}`); rec.Code != 422 || body != "" {
+		t.Fatalf("other address: %d", rec.Code)
+	}
+}
+
+func TestMailers(t *testing.T) {
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	f := filepath.Join(t.TempDir(), "mail", "outbox.txt")
+	m, err := newMailer(ctx, config{MailFile: f}, cloud.Provider{}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := "http://localhost:8080/auth/magic/secret-link"
+	if err := m.Send(ctx, identity.Message{To: "a@example.com", Subject: "Sign in", Body: redact.Secret(link + "\n")}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(f)
+	st, _ := os.Stat(f)
+	if !strings.Contains(string(b), link) || !strings.Contains(string(b), "To: a@example.com") || st.Mode().Perm() != 0o600 {
+		t.Fatalf("outbox %q mode %v", b, st.Mode())
+	}
+	if err := m.Send(ctx, identity.Message{To: "a@example.com", Subject: "x\r\nBcc: b@example.com", Body: "y"}); err == nil {
+		t.Fatal("header injection accepted")
+	}
+	if _, err := newMailer(ctx, config{SMTPAddr: "nohost"}, cloud.Provider{}, log); err == nil {
+		t.Fatal("bad SMTP addr accepted")
+	}
+	if _, err := newMailer(ctx, config{SMTPAddr: "smtp.example.com:587", SMTPFrom: "x"}, cloud.Provider{}, log); err == nil {
+		t.Fatal("bad From accepted")
+	}
+}
+
+func TestPublicURL(t *testing.T) {
+	for in, ok := range map[string]bool{"https://app.example.com": true, "http://localhost:8080": true,
+		"http://127.0.0.1:9": true, "http://app.example.com": false, "": false, "ftp://x": false} {
+		_, _, err := publicURL(config{PublicURL: in})
+		if (err == nil) != ok {
+			t.Errorf("%q: %v", in, err)
+		}
+	}
+}

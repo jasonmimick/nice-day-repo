@@ -23,6 +23,8 @@ var (
 	ErrConflict = errors.New("store: conflict")
 	// ErrNotFound means no visible row (other tenants' rows are invisible too).
 	ErrNotFound = errors.New("store: not found")
+	// ErrNoRows is ErrNotFound under the name callers outside A use (D-5).
+	ErrNoRows = ErrNotFound
 	// ErrUnsafeLogin is returned by Open when the login could bypass RLS.
 	ErrUnsafeLogin = errors.New("store: unsafe database login")
 )
@@ -210,14 +212,25 @@ func mapErr(err error) error {
 	if errors.As(err, &pe) {
 		switch pe.Code {
 		case "23505":
-			return fmt.Errorf("%w: %s", ErrConflict, pe.ConstraintName)
+			return sqlError{fmt.Errorf("%w: %s", ErrConflict, pe.ConstraintName), pe.Code}
 		case "42501": // insufficient_privilege, e.g. an RLS WITH CHECK failure
-			return fmt.Errorf("store: permission denied: %s", pe.Message)
+			return sqlError{fmt.Errorf("store: permission denied: %s", pe.Message), pe.Code}
 		}
-		return fmt.Errorf("store: %s (%s)", pe.Message, pe.Code)
+		return sqlError{fmt.Errorf("store: %s (%s)", pe.Message, pe.Code), pe.Code}
 	}
 	return scrub(err)
 }
+
+// sqlError keeps the SQLSTATE of a mapped driver error, so callers can test
+// codes with interface{ SQLState() string } (D-5) as well as errors.Is.
+type sqlError struct {
+	err  error
+	code string
+}
+
+func (e sqlError) Error() string    { return e.err.Error() }
+func (e sqlError) Unwrap() error    { return e.err }
+func (e sqlError) SQLState() string { return e.code }
 
 // scrub removes connection strings from driver errors. pgconn errors can name
 // the host and user; never the password, but keep it short anyway.

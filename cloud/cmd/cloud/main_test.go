@@ -34,6 +34,7 @@ func freeAddr(t *testing.T) string {
 func TestRoles(t *testing.T) {
 	pgtest.Need(t, env)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	localDirs(t)
 	t.Setenv("NICEDAY_SECRET_OWNER", env.Owner.Reveal())
 	t.Setenv("NICEDAY_SECRET_API", env.API.Reveal())
 	t.Setenv("NICEDAY_SECRET_WORKER", env.Worker.Reveal())
@@ -106,7 +107,7 @@ func TestRoles(t *testing.T) {
 		t.Fatalf("policy via cloud all: %v %v", res.StatusCode, err)
 	}
 	res.Body.Close()
-	// Console API without identity wired: 401, with security headers.
+	// Console API without a credential: 401, with security headers.
 	res, _ = http.Get(base + "/api/v1/orgs/roles-org")
 	res.Body.Close()
 	if res.StatusCode != 401 || res.Header.Get("Content-Security-Policy") == "" {
@@ -116,6 +117,12 @@ func TestRoles(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("all: %v", err)
 	}
+}
+
+// localDirs points the local provider at temp dirs.
+func localDirs(t *testing.T) {
+	t.Setenv("NICEDAY_LOCAL_DIR", t.TempDir())
+	t.Setenv("NICEDAY_SECRETS_DIR", t.TempDir())
 }
 
 func TestUsage(t *testing.T) {
@@ -181,6 +188,7 @@ func TestRetentionWaitsForExport(t *testing.T) {
 		       ($1, 3, 'system', 's', 's', 'new', sha256('c'), sha256('d'), now())`, string(org))
 	env.Exec(t, `INSERT INTO audit_sinks (org_id, kind, config, exported_seq) VALUES ($1, 'webhook', '{}', 1)`, string(org))
 	t.Setenv("NICEDAY_SECRET_RET", env.Retention.Reveal())
+	localDirs(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	get := func(k string) string { return map[string]string{"NICEDAY_DB_SECRET": "ret"}[k] }
 	if err := run(context.Background(), []string{"retention"}, get, log); err != nil {

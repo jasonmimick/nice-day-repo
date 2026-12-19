@@ -181,5 +181,5 @@ func (s *Service) authSCIM(r *http.Request) (Principal, bool, error) {
 // isNoRows reports a no-rows scan error from any driver (pgx.ErrNoRows and
 // database/sql.ErrNoRows both say "no rows in result set").
 func isNoRows(err error) bool {
-	return err != nil && (errors.Is(err, errNoRow) || strings.Contains(err.Error(), "no rows in result set"))
+	return err != nil && (errors.Is(err, errNoRow) || errors.Is(err, store.ErrNoRows) || strings.Contains(err.Error(), "no rows in result set"))
 }
