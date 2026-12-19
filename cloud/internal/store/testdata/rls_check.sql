@@ -166,4 +166,21 @@ END $$;
 COMMIT;
 RESET ROLE;
 
+-- 10 (builder A). node_action_keys: tenant-scoped like node_actions.
+SET ROLE nd_check_app;
+BEGIN; SET LOCAL app.org_id = '11111111-1111-1111-1111-111111111111';
+INSERT INTO node_action_keys (org_id, node_id, lot_id, action, action_time)
+  VALUES (app_org(), 'aaaaaaaa-0000-0000-0000-0000000000a1', 'lot1', 'tow', now());
+COMMIT;
+BEGIN; SET LOCAL app.org_id = '22222222-2222-2222-2222-222222222222';
+DO $$ BEGIN
+  IF (SELECT count(*) FROM node_action_keys) <> 0 THEN RAISE 'FAIL: B sees A action keys'; END IF;
+  INSERT INTO node_action_keys (org_id, node_id, lot_id, action, action_time)
+    VALUES ('11111111-1111-1111-1111-111111111111', 'aaaaaaaa-0000-0000-0000-0000000000a1', 'lot2', 'tow', now());
+  RAISE 'FAIL: cross-tenant action key insert allowed';
+EXCEPTION WHEN insufficient_privilege THEN NULL;
+END $$;
+COMMIT;
+RESET ROLE;
+
 SELECT 'rls_check: all checks passed' AS result;
