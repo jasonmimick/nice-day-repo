@@ -15,7 +15,7 @@ product integrations; none of it is built.
 - `git.go`: git calls
 - `scan.go`: classification (tow, review, keep)
 - `lot.go`: tow, release, crush
-- `node.go`, `server.go`, `dashboard.html`: fleet
+- `node.go`, `server.go`, `tokens.go`, `dashboard.html`: fleet
 - `niceday_test.go`: tests against real git repos
 
 ## Commands

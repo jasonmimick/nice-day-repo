@@ -3,8 +3,10 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"net/http"
 	"os"
@@ -28,16 +30,17 @@ var nodeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 const nodeTTL = 7 * 24 * time.Hour
 
 type server struct {
-	mu     sync.RWMutex
-	dir    string
-	token  string
-	policy Policy
-	nodes  map[string]Report
-	audit  *os.File
+	mu        sync.RWMutex
+	dir       string
+	adminHash [32]byte
+	tokens    *tokenStore
+	policy    Policy
+	nodes     map[string]Report
+	audit     *os.File
 }
 
 func newServer(dir, token string) (*server, error) {
-	s := &server{dir: dir, token: token, policy: defaultPolicy(), nodes: map[string]Report{}}
+	s := &server{dir: dir, adminHash: sha256.Sum256([]byte(token)), tokens: &tokenStore{dir: dir}, policy: defaultPolicy(), nodes: map[string]Report{}}
 	if err := os.MkdirAll(filepath.Join(dir, "nodes"), 0o700); err != nil {
 		return nil, err
 	}
@@ -70,38 +73,88 @@ func writeAtomic(path string, v any) error {
 	return os.Rename(path+".new", path)
 }
 
-// auth accepts a bearer token, or basic auth with the token as password for browsers.
-func (s *server) auth(h http.HandlerFunc) http.HandlerFunc {
-	want := sha256.Sum256([]byte(s.token))
+// maxReportBytes bounds a report body. A full report (maxItems items) is well under it.
+const maxReportBytes = 4 << 20
+
+// caller is who a request authenticated as: the admin token, or one node's token.
+type caller struct {
+	admin bool
+	node  string // set for node tokens only
+}
+
+// by is the name recorded in the audit log.
+func (c caller) by() string {
+	if c.admin {
+		return "admin"
+	}
+	return c.node
+}
+
+// identify checks a bearer token, or basic auth with the token as password for
+// browsers. It returns false if the token is neither the admin token nor a live
+// node token.
+func (s *server) identify(r *http.Request) (caller, bool) {
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		_, got, _ = r.BasicAuth()
+	}
+	sum := sha256.Sum256([]byte(got))
+	if subtle.ConstantTimeCompare(sum[:], s.adminHash[:]) == 1 {
+		return caller{admin: true}, true
+	}
+	if n := s.tokens.node(got); n != "" {
+		return caller{node: n}, true
+	}
+	return caller{}, false
+}
+
+// auth wraps h. Node tokens are let through only when nodeOK is set; everything
+// else needs the admin token.
+func (s *server) auth(nodeOK bool, h func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		c, ok := s.identify(r)
 		if !ok {
-			_, got, _ = r.BasicAuth()
-		}
-		sum := sha256.Sum256([]byte(got))
-		if subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Nice Day Repo"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		h(w, r)
+		if !c.admin && !nodeOK {
+			http.Error(w, "forbidden: needs the admin token", http.StatusForbidden)
+			return
+		}
+		h(w, r, c)
 	}
 }
 
 func (s *server) handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
-	m.HandleFunc("GET /v1/policy", s.auth(func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("GET /v1/policy", s.auth(true, func(w http.ResponseWriter, r *http.Request, _ caller) {
 		s.mu.RLock()
 		p := s.policy
 		s.mu.RUnlock()
 		writeJSON(w, p)
 	}))
-	m.HandleFunc("PUT /v1/policy", s.auth(s.putPolicy))
-	m.HandleFunc("POST /v1/report", s.auth(s.postReport))
-	m.HandleFunc("GET /v1/nodes", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.list()) }))
-	m.HandleFunc("GET /{$}", s.auth(s.index))
+	m.HandleFunc("PUT /v1/policy", s.auth(false, s.putPolicy))
+	m.HandleFunc("POST /v1/report", s.auth(true, s.postReport))
+	m.HandleFunc("GET /v1/nodes", s.auth(false, func(w http.ResponseWriter, r *http.Request, _ caller) { writeJSON(w, s.list()) }))
+	m.HandleFunc("GET /{$}", s.auth(false, func(w http.ResponseWriter, r *http.Request, _ caller) { s.index(w, r) }))
 	return m
+}
+
+// newHTTPServer sets the limits that keep slow or large clients from holding the
+// server's connections or memory.
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
+	}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -109,7 +162,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func (s *server) putPolicy(w http.ResponseWriter, r *http.Request) {
+func (s *server) putPolicy(w http.ResponseWriter, r *http.Request, c caller) {
 	// Requiring JSON stops a cross-site form from changing policy with saved basic auth.
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
@@ -130,26 +183,45 @@ func (s *server) putPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.policy = p
+	s.writeAudit(map[string]any{"time": time.Now().UTC(), "by": c.by(), "action": "policy", "policy": p})
 	writeJSON(w, p)
 }
 
-func (s *server) postReport(w http.ResponseWriter, r *http.Request) {
+func (s *server) postReport(w http.ResponseWriter, r *http.Request, c caller) {
 	var rep Report
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&rep); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxReportBytes)).Decode(&rep); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			http.Error(w, "report too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	rep.Auth = "shared"
+	if !c.admin {
+		// A node token names its node. The body cannot report for anyone else.
+		if rep.Node != "" && rep.Node != c.node {
+			http.Error(w, "forbidden: token is for node "+c.node, http.StatusForbidden)
+			return
+		}
+		rep.Node, rep.Auth = c.node, "node"
 	}
 	if !nodeName.MatchString(rep.Node) {
 		http.Error(w, "bad node name", http.StatusBadRequest)
 		return
 	}
 	rep.Time = time.Now().UTC()
+	if len(rep.Items) > maxItems {
+		rep.Items = rep.Items[:maxItems]
+	}
 	var lines []byte
 	for _, a := range rep.Actions {
 		b, _ := json.Marshal(struct {
 			Node string `json:"node"`
+			By   string `json:"by"`
 			Action
-		}{rep.Node, a})
+		}{rep.Node, c.by(), a})
 		lines = append(append(lines, b...), '\n')
 	}
 	rep.Actions = nil
@@ -167,6 +239,12 @@ func (s *server) postReport(w http.ResponseWriter, r *http.Request) {
 	}
 	s.nodes[rep.Node] = rep
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeAudit appends one line. The caller holds s.mu.
+func (s *server) writeAudit(v any) {
+	b, _ := json.Marshal(v)
+	s.audit.Write(append(b, '\n'))
 }
 
 // list returns current nodes, dropping any that have not reported for nodeTTL.

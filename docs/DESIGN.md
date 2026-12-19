@@ -62,6 +62,32 @@ Each node fetches policy, scans, optionally tows, and posts a summary.
 - If the server is unreachable, the node only observes.
 - Nodes add random delay to their interval so they do not all report at once.
 
+### Credentials
+
+- The admin token is `NICEDAY_TOKEN` on the server. It can do everything: read and
+  change policy, read all reports, view the dashboard, and report for any node. A
+  fleet that gives every node the admin token, as before per-node tokens existed,
+  still works.
+- `niceday token add <node> [--dir data]` creates a node token and prints it once.
+  `token list` shows which nodes have one; `token revoke <node>` removes it. Running
+  `add` again for a node replaces its token. The file is `tokens.json` in the server's
+  data folder and holds only SHA-256 hashes. The server rereads it when it changes, so
+  revocation needs no restart.
+- A node token can only read policy and post a report. The server takes the node name
+  from the token; a report that names another node is rejected. A stolen node token
+  can therefore misreport one node, but cannot change policy, read other nodes'
+  reports, or speak for other nodes.
+- Tokens are compared as SHA-256 hashes in constant time. A node token has the form
+  `ndt_<id>_<secret>`; the id selects the record, the secret is what is checked.
+- `audit.jsonl` records who acted (`"by"`: the node name, or `"admin"`) for every
+  tow and crush, policy change, and token added or revoked.
+- `serve --tls-cert --tls-key` serves HTTPS (TLS 1.2 or later). `node --ca-cert`
+  trusts only the CAs in the given file, for a private CA. Serving plain HTTP on a
+  non-loopback address prints a warning but is allowed, because a proxy may
+  terminate TLS. A node pointed at a non-loopback `http://` URL also warns.
+- Report bodies are limited to 4 MiB (larger ones get 413) and at most 500 items are
+  kept. The HTTP server has header, read, write and idle timeouts.
+
 ## Testing
 
 Tests use real git repositories in temp folders: one for each verdict, a tow and
@@ -70,8 +96,14 @@ release round trip, and 1,000 nodes reporting to one server.
 ## Production limits
 
 - One server process, with state in JSON files. High availability needs Postgres.
-- One shared token. Per-node credentials and SSO are not built.
-- Serves HTTP; put it behind a TLS proxy.
+- One admin token, shared by everyone who administers the fleet. SSO, multiple
+  admin identities and read-only dashboard users are not built.
+- Node tokens never expire; they last until revoked or replaced.
+- Node tokens are managed with the CLI on the server's host, not over the API.
+  Two `token` commands run at the same moment can lose one of the changes.
+- No client certificates (mutual TLS) and no automatic certificate renewal; restart
+  the server after replacing the certificate.
+- No rate limiting. A holder of a valid token can send reports as fast as it likes.
 - Squash-merged branches are not detected as merged, so they are kept.
 - Remote branches and pull requests are not cleaned up.
 - macOS and Linux only.

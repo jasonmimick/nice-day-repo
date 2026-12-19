@@ -7,7 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/http"
+	"net"
+	neturl "net/url"
 	"os"
 	"sort"
 	"strings"
@@ -29,6 +30,8 @@ const usage = `Nice Day Repo: cleans up after coding agents.
   niceday serve                     run the fleet server
   niceday node --server URL [folder...]
                                     scan on a schedule and report to the server
+  niceday token add|list|revoke [node]
+                                    manage per-node tokens in the server's data folder
 
 Run "niceday <command> -h" for options. Without --yes, tow and crush only show
 what they would do.
@@ -90,7 +93,12 @@ func run(cmd string, args []string) error {
 	case "serve":
 		addr := f.String("addr", "127.0.0.1:8484", "listen address")
 		data := f.String("data", "niceday-data", "data folder")
+		cert := f.String("tls-cert", "", "TLS certificate file (PEM); serves HTTPS with --tls-key")
+		key := f.String("tls-key", "", "TLS private key file (PEM)")
 		parse(f, args)
+		if (*cert == "") != (*key == "") {
+			return fmt.Errorf("--tls-cert and --tls-key go together")
+		}
 		token, err := token()
 		if err != nil {
 			return err
@@ -99,16 +107,28 @@ func run(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
+		h := newHTTPServer(*addr, s.handler())
+		if *cert != "" {
+			log.Printf("listening on https://%s", *addr)
+			return h.ListenAndServeTLS(*cert, *key)
+		}
+		if !loopback(*addr) {
+			fmt.Fprintf(os.Stderr, "niceday: WARNING: serving plain HTTP on %s, which is not a loopback address.\n"+
+				"Tokens and reports will cross the network unencrypted unless a proxy in front terminates TLS.\n"+
+				"Use --tls-cert and --tls-key to serve HTTPS.\n", *addr)
+		}
 		log.Printf("listening on http://%s", *addr)
-		h := &http.Server{Addr: *addr, Handler: s.handler(), ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
 		return h.ListenAndServe()
+	case "token":
+		return tokenCommand(args)
 	case "node":
 		host, _ := os.Hostname()
 		url := f.String("server", "", "fleet server URL")
-		name := f.String("name", host, "node name")
+		name := f.String("name", host, "node name (must match the node token's name, if it has one)")
 		every := f.Duration("every", 15*time.Minute, "time between scans")
 		once := f.Bool("once", false, "run one cycle and exit")
 		allow := f.Bool("allow-tow", false, "let the server's policy turn on towing here")
+		ca := f.String("ca-cert", "", "trust only the CA certificates in this PEM file (for a private CA)")
 		cfg, err := setup(conf, parse(f, args))
 		if err != nil {
 			return err
@@ -126,8 +146,14 @@ func run(cmd string, args []string) error {
 		if *every < time.Second {
 			return fmt.Errorf("--every must be at least 1s")
 		}
-		n := &node{cfg: cfg, name: *name, server: *url, token: token, allowTow: *allow,
-			client: &http.Client{Timeout: 30 * time.Second}}
+		if u, err := neturl.Parse(*url); err == nil && u.Scheme == "http" && !loopback(u.Host) {
+			fmt.Fprintf(os.Stderr, "niceday: WARNING: %s is plain HTTP; the token is sent unencrypted.\n", *url)
+		}
+		client, err := newClient(*ca)
+		if err != nil {
+			return err
+		}
+		n := &node{cfg: cfg, name: *name, server: *url, token: token, allowTow: *allow, client: client}
 		if *once {
 			return n.cycle()
 		}
@@ -141,6 +167,66 @@ func run(cmd string, args []string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown command %q; run niceday help", cmd)
+}
+
+// loopback reports whether a listen address or URL host only reaches this machine.
+// An empty host (":8484") listens on every interface, so it is not loopback.
+func loopback(hostport string) bool {
+	h, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		h = hostport
+	}
+	h = strings.Trim(h, "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func tokenCommand(args []string) error {
+	const u = "usage: niceday token add|list|revoke [node-name] [--dir data-folder]"
+	if len(args) == 0 {
+		return fmt.Errorf("%s", u)
+	}
+	sub := args[0]
+	f := flag.NewFlagSet("token "+sub, flag.ExitOnError)
+	var dir string
+	f.StringVar(&dir, "dir", "niceday-data", "the server's data folder")
+	f.StringVar(&dir, "data", "niceday-data", "same as --dir")
+	pos := parse(f, args[1:])
+	switch {
+	case sub == "add" && len(pos) == 1:
+		secret, replaced, err := addToken(dir, pos[0])
+		if err != nil {
+			return err
+		}
+		if replaced {
+			fmt.Fprintf(os.Stderr, "The previous token for %s no longer works.\n", pos[0])
+		}
+		fmt.Fprintf(os.Stderr, "Token for node %s. It is shown once; set it as NICEDAY_TOKEN on that node and run it with --name %s:\n", pos[0], pos[0])
+		fmt.Println(secret)
+		return nil
+	case sub == "list" && len(pos) == 0:
+		tf, err := readTokens(dir)
+		if err != nil {
+			return err
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "NODE\tCREATED")
+		for _, t := range tf.Tokens {
+			fmt.Fprintf(w, "%s\t%s\n", t.Node, t.Created.Format(time.RFC3339))
+		}
+		w.Flush()
+		return nil
+	case sub == "revoke" && len(pos) == 1:
+		if err := revokeToken(dir, pos[0]); err != nil {
+			return err
+		}
+		fmt.Printf("revoked the token for %s\n", pos[0])
+		return nil
+	}
+	return fmt.Errorf("%s", u)
 }
 
 func token() (string, error) {

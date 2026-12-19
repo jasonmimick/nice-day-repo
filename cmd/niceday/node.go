@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -36,6 +39,7 @@ type Report struct {
 	Totals  map[string]Tally `json:"totals"` // by verdict, plus "lot"
 	Items   []Item           `json:"items"`  // tow and review only, at most maxItems
 	Actions []Action         `json:"actions,omitempty"`
+	Auth    string           `json:"auth,omitempty"` // set by the server: "node" or "shared" token
 }
 
 type node struct {
@@ -46,6 +50,27 @@ type node struct {
 	allowTow bool
 	client   *http.Client
 	pending  []Action
+}
+
+// newClient returns the node's HTTP client. With caFile set, the client trusts only
+// the CAs in that PEM file, for servers with a certificate from a private CA.
+func newClient(caFile string) (*http.Client, error) {
+	c := &http.Client{Timeout: 30 * time.Second}
+	if caFile == "" {
+		return c, nil
+	}
+	b, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(b) {
+		return nil, fmt.Errorf("%s: no PEM certificates found", caFile)
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	c.Transport = t
+	return c, nil
 }
 
 func act(kind string, e Entry) Action {
