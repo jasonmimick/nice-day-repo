@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -331,6 +332,84 @@ func TestClaimIfFree(t *testing.T) {
 	var h *HeldError
 	if _, err := claimPathIf(p, "a6", time.Hour, now, true); err == nil || errors.As(err, &h) {
 		t.Fatalf("claimed over an unreadable record: %v", err)
+	}
+	if b, _ := os.ReadFile(claimFile(dir, r)); string(b) != "{garbage" {
+		t.Fatalf("refusal rewrote the unreadable record: %q", b)
+	}
+}
+
+// A record that parses but has no path, or names another path, was not written for
+// this path: its owner is unknown, so conditional claim and done refuse it as an
+// error (exit 1, not "held"), change nothing, and are never fooled into "free".
+func TestConditionalClaimsRefuseForeignRecords(t *testing.T) {
+	f := setupRepo(t)
+	p := f.worktree("a")
+	now := time.Now()
+	if _, err := claimPath(p, "a1", time.Hour, now); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := claimsDir()
+	r, _ := resolvePath(p)
+	file := claimFile(dir, r)
+	future := now.Add(time.Hour).UTC().Format(time.RFC3339)
+	for _, rec := range []string{
+		`{}`,
+		`{"path":"","by":"a1","state":"claimed","expires":"` + future + `"}`,
+		`{"path":"/elsewhere","by":"a1","state":"claimed","expires":"` + future + `"}`,
+	} {
+		os.WriteFile(file, []byte(rec), 0o600)
+		var h *HeldError
+		if _, err := claimPathIf(p, "a2", time.Hour, now, true); err == nil || errors.As(err, &h) {
+			t.Fatalf("%s: claim --if-free: %v", rec, err)
+		}
+		if _, err := markDoneIf(p, "a1", now, true); err == nil || errors.As(err, &h) {
+			t.Fatalf("%s: done --if-owner: %v", rec, err)
+		}
+		if b, _ := os.ReadFile(file); string(b) != rec {
+			t.Fatalf("%s: refusal rewrote the record: %q", rec, b)
+		}
+	}
+	// The plain forms still replace it (backward compatible).
+	if c, err := claimPath(p, "a2", time.Hour, now); err != nil || c.Path != r {
+		t.Fatalf("plain claim: %v %+v", err, c)
+	}
+}
+
+// The claims lock is never taken through a symlink or on a non-regular file.
+func TestClaimsLockRefusesSymlinkAndFIFO(t *testing.T) {
+	f := setupRepo(t)
+	p := f.worktree("a")
+	dir, _ := claimsDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(dir, ".lock")
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.Symlink(target, lock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claimPathIf(p, "a1", time.Hour, time.Now(), true); err == nil {
+		t.Fatal("claimed through a symlinked lock")
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Fatalf("lock symlink target was created: %v", err)
+	}
+	os.Remove(lock)
+	if err := syscall.Mkfifo(lock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := claimPathIf(p, "a1", time.Hour, time.Now(), true); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("claimed with a FIFO as the lock")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a FIFO lock hung the claim")
+	}
+	if cs, err := loadClaims(); err != nil || len(cs) != 0 {
+		t.Fatalf("claims written without the lock: %+v %v", cs, err)
 	}
 }
 

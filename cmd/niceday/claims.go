@@ -90,9 +90,17 @@ func lockClaims(dir string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	// O_NOFOLLOW: a symlink planted at .lock must not make niceday create or lock a
+	// file elsewhere. O_NONBLOCK: a FIFO there must not hang the open; it is then
+	// refused as not a regular file.
+	name := filepath.Join(dir, ".lock")
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot open the claims lock: %w", err)
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("cannot use the claims lock %s: not a regular file", name)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		f.Close()
@@ -149,6 +157,10 @@ func updateClaim(path string, build func(old *Claim, readErr error) (Claim, erro
 	var old *Claim
 	cur, readErr := readClaim(file)
 	switch {
+	case readErr == nil && cur.Path != path:
+		// A record without its path, or for another path, is not one this
+		// function wrote for path: its owner is unknown.
+		readErr = fmt.Errorf("%s records path %q", file, cur.Path)
 	case readErr == nil:
 		old = &cur
 	case os.IsNotExist(readErr):

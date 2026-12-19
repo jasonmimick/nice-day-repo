@@ -158,8 +158,9 @@ second move fails, the first is undone.
     claim.
 
   A refusal changes nothing, prints `held by <owner>` (or `no live claim by X`) on
-  stderr and exits 3; other errors exit 1. An unreadable claim record is an error,
-  never "free". The MCP `claim` and `done` tools take the same checks as `if_free`
+  stderr and exits 3; other errors exit 1. An unreadable claim record, or one that does not name
+  the path, is an error, never "free". The claims lock (`~/.niceday/claims/.lock`) is
+  opened without following symlinks and must be a regular file. The MCP `claim` and `done` tools take the same checks as `if_free`
   and `if_owner`. The Claude Code plugin hooks and `niceday-hook` always use them.
 - Claims cover worktrees, ghosts, temp folders and scratch files. Branches are not
   paths and are not covered.
