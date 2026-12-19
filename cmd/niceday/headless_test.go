@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -510,7 +511,7 @@ func TestDaemonInstallFiles(t *testing.T) {
 	b, _ = os.ReadFile(path)
 	unit := string(b)
 	for _, want := range []string{`ExecStart="/opt/nice day/niceday" "daemon" "/code/a&b" "--every=2h0m0s" "--log=/x/100%%$$HOME\"q"`,
-		"Restart=on-failure", "WantedBy=default.target", "[Service]"} {
+		"Restart=on-failure", "WantedBy=default.target", "[Service]", "WorkingDirectory=~\n"} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %s:\n%s", want, unit)
 		}
@@ -947,5 +948,29 @@ func TestControlSocketSymlinkAndPeer(t *testing.T) {
 		if uid, ok := peerUID(c); !ok || uid != os.Getuid() {
 			t.Fatalf("peer uid %d %v", uid, ok)
 		}
+	}
+}
+
+// TestSystemdUnitVerifies runs systemd's own checker on a generated unit, where
+// systemd-analyze is installed. A quoted WorkingDirectory= once made every unit
+// fail to load.
+func TestSystemdUnitVerifies(t *testing.T) {
+	sa, err := exec.LookPath("systemd-analyze")
+	if err != nil {
+		t.Skip("no systemd-analyze")
+	}
+	tru, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true")
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "niceday.service")
+	unit := systemdUnit([]string{tru, "daemon", "/code/a b", "--log=/x/100%$HOME"}, dir, "/usr/bin:/bin")
+	if err := os.WriteFile(p, []byte(unit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(sa, "verify", "--man=no", p).CombinedOutput()
+	if err != nil || strings.Contains(string(out), "niceday.service:") {
+		t.Fatalf("systemd-analyze verify: %v\n%s\n%s", err, out, unit)
 	}
 }

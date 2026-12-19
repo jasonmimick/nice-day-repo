@@ -97,11 +97,16 @@ func launchdPlist(argv []string, home, path string) string {
 	return b.String()
 }
 
-// systemdQuote quotes one word for ExecStart= or Environment=: double quotes, with
-// backslash and double quote escaped, and % and $ doubled so systemd does not
-// expand them.
+// systemdQuote quotes one word for ExecStart=: double quotes, with backslash and
+// double quote escaped, and % and $ doubled so systemd does not expand them.
 func systemdQuote(s string) string {
 	s = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$").Replace(s)
+	return `"` + s + `"`
+}
+
+// systemdEnvQuote quotes one assignment for Environment=, which expands % but not $.
+func systemdEnvQuote(s string) string {
+	s = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(s)
 	return `"` + s + `"`
 }
 
@@ -117,8 +122,8 @@ Documentation=https://github.com/jasonmimick/nice-day-repo
 [Service]
 Type=simple
 ExecStart=` + strings.Join(q, " ") + `
-WorkingDirectory=` + systemdQuote(home) + `
-Environment=` + systemdQuote("PATH="+path) + `
+WorkingDirectory=~
+Environment=` + systemdEnvQuote("PATH="+path) + `
 Restart=on-failure
 RestartSec=60
 Nice=10
