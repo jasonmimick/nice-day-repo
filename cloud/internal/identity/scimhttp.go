@@ -311,21 +311,23 @@ func (s *Service) relink(ctx context.Context, tx store.Tx, r *http.Request, m sc
 	steps := []string{
 		`UPDATE memberships SET scim_external_id = NULL, scim_id = gen_random_uuid() WHERE org_id = $1 AND user_id = $2::uuid`,
 		`INSERT INTO memberships (org_id, user_id, role, source, scim_external_id, active, scim_id)
-			VALUES ($1, $3::uuid, $4, 'scim', nullif($5, ''), $6, $7::uuid)`,
+			VALUES ($1, $2::uuid, $3, 'scim', nullif($4, ''), $5, $6::uuid)`,
 		`UPDATE fleet_role_bindings SET user_id = $3::uuid WHERE org_id = $1 AND user_id = $2::uuid`,
 		`UPDATE scim_group_members SET user_id = $3::uuid WHERE org_id = $1 AND user_id = $2::uuid`,
 		`UPDATE sessions SET revoked_at = now() WHERE org_id = $1 AND user_id = $2::uuid AND revoked_at IS NULL`,
 		`DELETE FROM memberships WHERE org_id = $1 AND user_id = $2::uuid`,
 	}
 	for i, q := range steps {
-		var err error
-		switch i {
-		case 1:
-			_, err = tx.Exec(ctx, q, org, m.userID, nu, m.role, m.ext, m.active, m.scimID)
+		var args []any
+		switch {
+		case i == 1:
+			args = []any{org, nu, m.role, m.ext, m.active, m.scimID}
+		case strings.Contains(q, "$3"):
+			args = []any{org, m.userID, nu}
 		default:
-			_, err = tx.Exec(ctx, q, org, m.userID, nu)
+			args = []any{org, m.userID}
 		}
-		if err != nil {
+		if _, err := tx.Exec(ctx, q, args...); err != nil {
 			return "", err
 		}
 	}

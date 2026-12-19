@@ -15,8 +15,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jasonmimick/nice-day-repo/cloud/internal/identity/internal/testidp"
 	"github.com/jasonmimick/nice-day-repo/cloud/internal/identity/rbac"
 	"github.com/jasonmimick/nice-day-repo/cloud/internal/identity/session"
+	"github.com/jasonmimick/nice-day-repo/cloud/internal/tenant"
 )
 
 const publicURL = "https://app.test"
@@ -260,3 +262,15 @@ func (e *env) fleet(org, slug string) string {
 func (e *env) auditCount(org, action string) int64 {
 	return e.db.scalar(e.t, `SELECT count(*) FROM audit_events WHERE org_id = $1 AND action = $2`, org, action).(int64)
 }
+
+func reqWithCookie(c string) *http.Request {
+	r := httptest.NewRequest("GET", "/api/v1/me", nil)
+	r.AddCookie(&http.Cookie{Name: session.CookieName, Value: c})
+	return r
+}
+
+func tenantFleet(id string) tenant.FleetID { return tenant.FleetID(id) }
+
+func tenantOrg(id string) tenant.OrgID { return tenant.OrgID(id) }
+
+func testidpNew() *testidp.SAML { return testidp.NewSAML("https://idp.test/metadata") }
