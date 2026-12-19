@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -97,6 +99,15 @@ func canon(p string) string {
 // scanAgentHome finds linked worktrees below an agent home and classifies each one
 // through its owning repo. Main checkouts and the home itself are never items.
 func (s *Scanner) scanAgentHome(home string) []Item {
+	var items []Item
+	for _, dir := range agentWorktreeDirs(home) {
+		items = append(items, s.checkAgentWorktree(dir))
+	}
+	return items
+}
+
+// agentWorktreeDirs lists the folders below an agent home whose .git is a file.
+func agentWorktreeDirs(home string) []string {
 	home, err := filepath.Abs(home)
 	if err != nil {
 		return nil
@@ -105,7 +116,7 @@ func (s *Scanner) scanAgentHome(home string) []Item {
 	if i, err := os.Stat(home); err != nil || !i.IsDir() {
 		return nil
 	}
-	var items []Item
+	var dirs []string
 	filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if d != nil && d.IsDir() {
@@ -122,7 +133,7 @@ func (s *Scanner) scanAgentHome(home string) []Item {
 		if p != home {
 			if i, err := os.Lstat(filepath.Join(p, ".git")); err == nil {
 				if i.Mode().IsRegular() {
-					items = append(items, s.checkAgentWorktree(p))
+					dirs = append(dirs, p)
 				}
 				// A .git folder is a main checkout: never an item. Either way, stop here.
 				return filepath.SkipDir
@@ -134,7 +145,25 @@ func (s *Scanner) scanAgentHome(home string) []Item {
 		}
 		return nil
 	})
-	return items
+	return dirs
+}
+
+// otherClaimant returns a folder in an agent home, other than path, whose .git file
+// points to the registration admin (a moved or copied worktree), or "".
+func (s *Scanner) otherClaimant(admin, path string) string {
+	if !s.cfg.ScanAgentHomes || admin == "" {
+		return ""
+	}
+	admin, path = canon(admin), canon(path)
+	for _, h := range s.cfg.AgentHomes {
+		for _, dir := range agentWorktreeDirs(h) {
+			gd, err := gitdirOf(dir)
+			if err == nil && canon(gd) == admin && canon(dir) != path {
+				return dir
+			}
+		}
+	}
+	return ""
 }
 
 // checkAgentWorktree classifies a folder whose .git is a file. Anything that is not a
@@ -147,19 +176,10 @@ func (s *Scanner) checkAgentWorktree(dir string) Item {
 		it.set("review", reason)
 		return it
 	}
-	b, err := os.ReadFile(filepath.Join(dir, ".git"))
+	admin, err := gitdirOf(dir)
 	if err != nil {
-		return review("cannot read its .git file: " + err.Error())
+		return review(err.Error())
 	}
-	gd, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
-	if !ok {
-		return review("its .git file does not name a git folder")
-	}
-	admin := strings.TrimSpace(gd)
-	if !filepath.IsAbs(admin) {
-		admin = filepath.Join(dir, admin)
-	}
-	admin = filepath.Clean(admin)
 	it.Admin = admin
 	if _, err := os.Stat(admin); err != nil && !os.IsNotExist(err) {
 		return review("cannot read " + admin + ": " + err.Error())
@@ -184,4 +204,22 @@ func (s *Scanner) checkAgentWorktree(dir string) Item {
 		return s.checkWorktree(repo, w)
 	}
 	return review("the repo at " + repo + " has no complete registration for this worktree")
+}
+
+// gitdirOf reads the git folder named by a worktree's .git file ("gitdir: <path>"),
+// resolving a relative path against the worktree folder.
+func gitdirOf(dir string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, ".git"))
+	if err != nil {
+		return "", fmt.Errorf("cannot read its .git file: %w", err)
+	}
+	gd, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+	if !ok || strings.TrimSpace(gd) == "" {
+		return "", errors.New("its .git file does not name a git folder")
+	}
+	admin := strings.TrimSpace(gd)
+	if !filepath.IsAbs(admin) {
+		admin = filepath.Join(dir, admin)
+	}
+	return filepath.Clean(admin), nil
 }

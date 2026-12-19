@@ -70,9 +70,12 @@ func within(child, parent string) bool {
 	return err == nil && r != ".." && !strings.HasPrefix(r, "../")
 }
 
+// inUse compares against the resolved path too: process working directories are
+// reported resolved (macOS /tmp is /private/tmp), but items may be found by another name.
 func (s *Scanner) inUse(path string) bool {
+	real := canon(path)
 	for _, c := range s.cwds {
-		if within(c, path) {
+		if within(c, path) || within(c, real) {
 			return true
 		}
 	}
@@ -166,6 +169,9 @@ func (s *Scanner) Scan(roots []string) []Item {
 				}
 			}
 		}
+		for i := range items {
+			s.claimed(&items[i])
+		}
 	}
 	for _, g := range s.cfg.TempGlobs {
 		paths, _ := filepath.Glob(g)
@@ -240,6 +246,19 @@ func (s *Scanner) checkWorktree(repo string, w worktree) Item {
 	if w.Locked {
 		it.set("keep", "locked with git worktree lock")
 		return it
+	}
+	if it.Kind == "worktree" {
+		// The folder must point back to this registration; otherwise git status would
+		// describe another worktree, or the folder is a clone that replaced it.
+		gd, err := gitdirOf(w.Path)
+		if err != nil {
+			it.set("review", "not a linked worktree: "+err.Error())
+			return it
+		}
+		if canon(gd) != canon(w.Admin) {
+			it.set("review", "its .git file points to "+gd+", not to this registration")
+			return it
+		}
 	}
 	if it.Kind == "ghost" {
 		switch {
@@ -420,6 +439,18 @@ func (s *Scanner) checkTemp(p string) Item {
 	return it
 }
 
+// claimed sends a worktree or ghost to review when a folder in an agent home points to
+// its registration from another path (a moved or copied worktree): towing the
+// registration would cut that folder off from git.
+func (s *Scanner) claimed(it *Item) {
+	if it.Verdict != "tow" || (it.Kind != "worktree" && it.Kind != "ghost") {
+		return
+	}
+	if p := s.otherClaimant(it.Admin, it.Path); p != "" {
+		it.set("review", "the folder "+p+" also uses this worktree's git registration")
+	}
+}
+
 // recheck classifies one item again, immediately before it is moved.
 func (s *Scanner) recheck(it Item) Item {
 	if it.Repo == "" && it.Kind != "temp" {
@@ -433,7 +464,9 @@ func (s *Scanner) recheck(it Item) Item {
 		wts, _ := listWorktrees(it.Repo)
 		for _, w := range wts {
 			if w.Admin == it.Admin && w.Path == it.Path {
-				return s.checkWorktree(it.Repo, w)
+				it = s.checkWorktree(it.Repo, w)
+				s.claimed(&it)
+				return it
 			}
 		}
 	case "branch":

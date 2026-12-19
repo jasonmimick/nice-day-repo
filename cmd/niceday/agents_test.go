@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -149,7 +150,11 @@ func TestAgentWorktreeOrphanedAndCopied(t *testing.T) {
 	if it := a.expect("worktree", copied, "review"); !strings.Contains(it.Reason, "copy") {
 		t.Fatalf("copy: %s", it.Reason)
 	}
-	a.expect("worktree", orig, "tow")
+	// The original shares its git registration with the copy, so towing it would break
+	// the copy.
+	if it := a.expect("worktree", orig, "review"); !strings.Contains(it.Reason, copied) {
+		t.Fatalf("orig: %s", it.Reason)
+	}
 	a.expect("worktree", bad, "review")
 
 	// An orphan can never be towed, even if handed to Tow directly.
@@ -159,6 +164,109 @@ func TestAgentWorktreeOrphanedAndCopied(t *testing.T) {
 	os.MkdirAll(lot.dir, 0o700)
 	if _, err := lot.Tow(a.scanner(), it); err == nil || !exists(orphan) {
 		t.Fatal("towed an orphaned worktree")
+	}
+	// Nor can a copy, or the original it shares a registration with.
+	for _, p := range []string{copied, orig} {
+		it := a.find("worktree", p)
+		it.Verdict = "tow"
+		if _, err := lot.Tow(a.scanner(), it); err == nil || !exists(p) {
+			t.Fatalf("towed %s", p)
+		}
+	}
+	if !exists(orig + "/.git") {
+		t.Fatal("registration moved")
+	}
+}
+
+// A worktree moved by hand (without git worktree repair) leaves a ghost registration
+// behind. Towing the ghost would cut the moved folder off from git.
+func TestAgentWorktreeMoved(t *testing.T) {
+	a := setupAgents(t)
+	p := a.add(a.repo, "claude/moved", filepath.Join(a.home, ".claude-worktrees", "app", "before"))
+	moved := filepath.Join(a.home, ".claude-worktrees", "app", "after")
+	if err := os.Rename(p, moved); err != nil {
+		t.Fatal(err)
+	}
+	a.age()
+	if it := a.expect("ghost", p, "review"); !strings.Contains(it.Reason, moved) {
+		t.Fatalf("ghost: %s", it.Reason)
+	}
+	a.expect("worktree", moved, "review")
+}
+
+// Relative gitdir paths (git worktree add --relative-paths) and CRLF line endings.
+func TestAgentWorktreeRelativeGitdir(t *testing.T) {
+	a := setupAgents(t)
+	p := a.add(a.other, "cursor/rel", filepath.Join(a.home, ".cursor", "worktrees", "other", "rel"))
+	admin := filepath.Join(a.other, ".git", "worktrees", "rel")
+	toAdmin, _ := filepath.Rel(p, admin)
+	toGit, _ := filepath.Rel(admin, filepath.Join(p, ".git"))
+	write(t, p+"/.git", "gitdir: "+toAdmin+"\r\n")
+	write(t, admin+"/gitdir", toGit+"\n")
+	if s := sh(t, p, "git", "status", "--porcelain"); s != "" {
+		t.Fatalf("fixture: %s", s)
+	}
+	a.age()
+	if it := a.expect("worktree", p, "tow"); canon(it.Admin) != canon(admin) || it.Repo != a.other {
+		t.Fatalf("%+v", it)
+	}
+	// A .git file that names nothing is not a worktree.
+	write(t, p+"/.git", "gitdir: \n")
+	a.age()
+	a.expect("worktree", p, "review")
+}
+
+// Locked, pinned and in-use worktrees in agent homes are kept, as anywhere else.
+func TestAgentWorktreeMustNotTow(t *testing.T) {
+	a := setupAgents(t)
+	base := filepath.Join(a.home, ".cursor", "worktrees", "other")
+	locked := a.add(a.other, "cursor/locked", filepath.Join(base, "locked"))
+	sh(t, a.other, "git", "worktree", "lock", locked)
+	pinned := a.add(a.other, "cursor/pinned", filepath.Join(base, "pinned"))
+	write(t, pinned+"/sub/"+keepFile, "")
+	busy := a.add(a.other, "cursor/busy", filepath.Join(base, "busy"))
+	cmd := exec.Command("sleep", "60")
+	cmd.Dir = busy
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	a.age()
+	a.expect("worktree", locked, "keep")
+	a.expect("worktree", pinned, "keep")
+	a.expect("worktree", busy, "keep")
+}
+
+// A registered folder whose .git points to another registration, or that was replaced
+// by a clone, is not the worktree git knows about.
+func TestWorktreeBacklink(t *testing.T) {
+	f := setupRepo(t)
+	x, y, z := f.worktree("x"), f.worktree("y"), f.worktree("z")
+	b, err := os.ReadFile(y + "/.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, x+"/.git", string(b))
+	os.RemoveAll(z)
+	os.MkdirAll(z, 0o755)
+	sh(t, z, "git", "init", "-q", "-b", "main")
+	f.age()
+	f.expect("worktree", x, "review")
+	f.expect("worktree", z, "review")
+	f.expect("worktree", y, "tow")
+}
+
+func TestInUseResolvesSymlinks(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	real := filepath.Join(root, "real")
+	os.MkdirAll(real+"/sub", 0o755)
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	s := &Scanner{cwds: []string{real + "/sub"}}
+	if !s.inUse(link) || !s.inUse(real) {
+		t.Fatal("in-use folder reached through a symlink not detected")
 	}
 }
 
