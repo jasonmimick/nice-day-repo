@@ -57,7 +57,6 @@ var rKvCryptoUser = '12338af0-0e69-4776-bea7-57ae8d297424'
 var rSbSender = '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
 var rSbReceiver = '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0'
 var rBlobContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
-var rContributor = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: '${name}-logs-${suffix}'
@@ -442,10 +441,24 @@ resource runner 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = 
   location: location
 }
 
+// Start and watch jobs, nothing else (Contributor could change the job's image).
+resource runnerRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = {
+  name: guid(resourceGroup().id, name, 'niceday-migrate-runner')
+  properties: {
+    roleName: 'Nice Day migrate runner (${resourceGroup().name}/${name})'
+    description: 'Start a Container Apps job and read its executions.'
+    type: 'CustomRole'
+    assignableScopes: [resourceGroup().id]
+    permissions: [
+      { actions: ['Microsoft.App/jobs/read', 'Microsoft.App/jobs/*/read', 'Microsoft.App/jobs/start/action'] }
+    ]
+  }
+}
+
 resource raRunner 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: jobs[0]
-  name: guid(jobs[0].id, 'runner', rContributor)
-  properties: { principalId: runner.properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', rContributor) }
+  name: guid(jobs[0].id, 'runner', runnerRole.id)
+  properties: { principalId: runner.properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: runnerRole.id }
 }
 
 resource migrateRun 'Microsoft.Resources/deploymentScripts@2023-08-01' = {

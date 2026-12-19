@@ -231,30 +231,69 @@ resource "aws_wafv2_web_acl" "alb" {
     metric_name                = "${var.name}-waf"
   }
 
-  rule {
-    name     = "rate-per-ip"
-    priority = 0
-    action {
-      block {}
-    }
-    statement {
-      rate_based_statement {
-        limit                 = 2000
-        evaluation_window_sec = 300
-        aggregate_key_type    = local.has_domain ? "IP" : "FORWARDED_IP"
-        dynamic "forwarded_ip_config" {
-          for_each = local.has_domain ? [] : [1]
-          content {
-            header_name       = "X-Niceday-Viewer-Ip"
-            fallback_behavior = "NO_MATCH"
+  # Console and auth paths: 2,000 requests / 5 min per client IP. Node
+  # protocol (/v1/*): 50,000, since whole fleets share one NAT address.
+  dynamic "rule" {
+    for_each = { "rate-per-ip" = { priority = 0, limit = 2000, ingest = false }, "rate-per-ip-ingest" = { priority = 4, limit = 50000, ingest = true } }
+    content {
+      name     = rule.key
+      priority = rule.value.priority
+      action {
+        block {}
+      }
+      statement {
+        rate_based_statement {
+          limit                 = rule.value.limit
+          evaluation_window_sec = 300
+          aggregate_key_type    = local.has_domain ? "IP" : "FORWARDED_IP"
+          dynamic "forwarded_ip_config" {
+            for_each = local.has_domain ? [] : [1]
+            content {
+              header_name       = "X-Niceday-Viewer-Ip"
+              fallback_behavior = "NO_MATCH"
+            }
+          }
+          scope_down_statement {
+            dynamic "byte_match_statement" {
+              for_each = rule.value.ingest ? [1] : []
+              content {
+                positional_constraint = "STARTS_WITH"
+                search_string         = "/v1/"
+                field_to_match {
+                  uri_path {}
+                }
+                text_transformation {
+                  priority = 0
+                  type     = "NONE"
+                }
+              }
+            }
+            dynamic "not_statement" {
+              for_each = rule.value.ingest ? [] : [1]
+              content {
+                statement {
+                  byte_match_statement {
+                    positional_constraint = "STARTS_WITH"
+                    search_string         = "/v1/"
+                    field_to_match {
+                      uri_path {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
-    }
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      sampled_requests_enabled   = true
-      metric_name                = "rate-per-ip"
+      visibility_config {
+        cloudwatch_metrics_enabled = true
+        sampled_requests_enabled   = true
+        metric_name                = rule.key
+      }
     }
   }
 
@@ -287,11 +326,15 @@ resource "aws_wafv2_web_acl" "alb" {
       managed_rule_group_statement {
         vendor_name = "AWS"
         name        = "AWSManagedRulesCommonRuleSet"
-        # Node reports are JSON bodies up to 4 MiB; the app enforces the limit.
-        rule_action_override {
-          name = "SizeRestrictions_BODY"
-          action_to_use {
-            count {}
+        # Node reports are JSON bodies up to 4 MiB (the app enforces the limit)
+        # and carry file paths, which the LFI body rule mistakes for attacks.
+        dynamic "rule_action_override" {
+          for_each = ["SizeRestrictions_BODY", "GenericLFI_BODY"]
+          content {
+            name = rule_action_override.value
+            action_to_use {
+              count {}
+            }
           }
         }
       }

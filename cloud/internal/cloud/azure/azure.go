@@ -185,6 +185,7 @@ var (
 	accountRe   = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
 	containerRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 	guidRe      = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
+	versionRe   = regexp.MustCompile(`^[0-9a-zA-Z]{1,64}$`)
 )
 
 func (s *ObjectStore) base(bucket string) (string, error) {
@@ -395,7 +396,7 @@ func (k *KMS) Decrypt(ctx context.Context, ciphertext, aad []byte) ([]byte, erro
 		return nil, err
 	}
 	version, w, ok := strings.Cut(string(frame), "\x00")
-	if !ok || !regexp.MustCompile(`^[0-9a-zA-Z]{1,64}$`).MatchString(version) {
+	if !ok || !versionRe.MatchString(version) {
 		return nil, envelope.ErrFormat
 	}
 	var out struct {

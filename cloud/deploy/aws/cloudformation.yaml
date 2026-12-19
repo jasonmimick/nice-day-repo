@@ -1142,6 +1142,7 @@ Resources:
       DefaultAction: { Allow: {} }
       VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: !Sub "${AWS::StackName}-waf" }
       Rules:
+        # Console and auth paths: 2,000 requests / 5 min per client IP.
         - Name: rate-per-ip
           Priority: 0
           Action: { Block: {} }
@@ -1154,7 +1155,36 @@ Resources:
                 - HasDomain
                 - !Ref AWS::NoValue
                 - { HeaderName: X-Niceday-Viewer-Ip, FallbackBehavior: NO_MATCH }
+              ScopeDownStatement:
+                NotStatement:
+                  Statement:
+                    ByteMatchStatement:
+                      FieldToMatch: { UriPath: {} }
+                      PositionalConstraint: STARTS_WITH
+                      SearchString: /v1/
+                      TextTransformations: [{ Priority: 0, Type: NONE }]
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: rate-per-ip }
+        # Node protocol: many nodes share one NAT address (a 20,000-node fleet
+        # behind one IP sends ~6,700 reports / 5 min); per-token limits are in the app.
+        - Name: rate-per-ip-ingest
+          Priority: 4
+          Action: { Block: {} }
+          Statement:
+            RateBasedStatement:
+              Limit: 50000
+              EvaluationWindowSec: 300
+              AggregateKeyType: !If [HasDomain, IP, FORWARDED_IP]
+              ForwardedIPConfig: !If
+                - HasDomain
+                - !Ref AWS::NoValue
+                - { HeaderName: X-Niceday-Viewer-Ip, FallbackBehavior: NO_MATCH }
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  FieldToMatch: { UriPath: {} }
+                  PositionalConstraint: STARTS_WITH
+                  SearchString: /v1/
+                  TextTransformations: [{ Priority: 0, Type: NONE }]
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: rate-per-ip-ingest }
         - Name: ip-reputation
           Priority: 1
           OverrideAction: { None: {} }
@@ -1167,8 +1197,11 @@ Resources:
             ManagedRuleGroupStatement:
               VendorName: AWS
               Name: AWSManagedRulesCommonRuleSet
-              # Node reports are JSON bodies up to 4 MiB; the app enforces the limit.
-              RuleActionOverrides: [{ Name: SizeRestrictions_BODY, ActionToUse: { Count: {} } }]
+              # Node reports are JSON bodies up to 4 MiB (the app enforces the
+              # limit) and carry file paths, which the LFI body rule mistakes for attacks.
+              RuleActionOverrides:
+                - { Name: SizeRestrictions_BODY, ActionToUse: { Count: {} } }
+                - { Name: GenericLFI_BODY, ActionToUse: { Count: {} } }
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: common }
         - Name: known-bad-inputs
           Priority: 3
