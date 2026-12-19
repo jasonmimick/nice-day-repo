@@ -3,15 +3,16 @@
 As of 2026-12-18. Facts only, each with a source. Other tools change often; if
 something here is out of date, please open an issue or a PR.
 
-Some Nice Day Repo features listed below (claims, MCP server, Claude Code
-plugin, labeling by agent) are being built at the time of writing. Check the
-README for what is released.
+Nice Day Repo facts below match its current code: agent-home scanning,
+claims, the MCP server and per-node fleet tokens are built. The Claude Code plugin is still being added;
+the README says how to install it once it lands. The safety rules are listed in
+full in [SAFETY.md](SAFETY.md).
 
 ## Summary
 
 | | Scope | Deletes at once? | Undo | Refuses dirty work | Across agents | Fleet |
 |---|---|---|---|---|---|---|
-| Nice Day Repo | Worktrees, agent branches, agent temp folders, junk files | No: tow to a lot, crush after 7 days | `release` | Yes, sends to review | Yes | Yes |
+| Nice Day Repo | Worktrees (incl. Claude Code, Cursor, Codex folders with `--agents`), agent branches, agent temp folders, junk files | No: tow to a lot, crush after 7 days | `release` | Yes, sends to review | Yes | Yes |
 | Claude Code built-in | Its own worktrees | Yes, after a period [1] | Not described | Reported not to [2] | No | No |
 | Codex app built-in | Codex-managed worktrees | Yes, past a limit or on archive | Snapshot and restore [3] | Keeps pinned and active chats [3] | No | No |
 | Cursor built-in | Its own worktrees | Yes, past a limit or on archive [1] | Not described | Not described | No | No |
@@ -50,7 +51,8 @@ when the linked pull request merges [5].
 
 Built-in cleanup is a good default for each tool's own worktrees. Where Nice
 Day Repo differs: one set of rules across every agent, an impound lot instead
-of immediate deletion, and a fleet mode.
+of immediate deletion, `claim`/`done` so agents can say when work ends, an MCP
+server with no delete tool, and a fleet mode.
 
 ## Other tools
 
@@ -88,7 +90,8 @@ squash merges yet, so those branches are kept.
 - Disk space is freed at crush, 7 days after tow by default, not at once.
 - Squash-merged branches are not detected as merged.
 - Remote branches and pull requests are not cleaned up.
-- The fleet server is one process with JSON state.
+- The fleet server is one process with JSON state and one admin token. Nodes
+  have their own revocable tokens; there is no SSO or mutual TLS.
 
 ## Sources
 

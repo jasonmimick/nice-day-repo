@@ -1,0 +1,201 @@
+# Safety model
+
+Nice Day Repo exists to remove things, so its rules matter more than its features.
+This page describes what the code does, in plain words. The design reasons are in
+[DESIGN.md](DESIGN.md).
+
+The rule behind every other rule: **when unsure, the verdict is review.** Losing work
+is worse than leaving clutter.
+
+## Steps
+
+| Step | What it does | Undo |
+|---|---|---|
+| `scan` | Reads and classifies. Changes nothing. | - |
+| `tow --yes` | Moves items into the impound lot (`~/.niceday/lot`) | `release <id>` |
+| `release <id>` | Puts an item back where it was | tow it again |
+| `crush --yes` | Deletes lot items held longer than `lot_days` (default 7) | none |
+
+Without `--yes`, `tow` and `crush` only print what they would do. Disk space comes
+back at crush, not at tow.
+
+## Verdicts
+
+- **tow**: idle, and nothing would be lost that is not in git or easy to rebuild.
+- **review**: a person should look. Never towed, by the CLI, a fleet node or MCP.
+- **keep**: in use, recent, claimed or pinned.
+
+## What is checked
+
+Checks run in this order; the first one that matches decides the verdict.
+
+### Worktrees
+
+Only linked worktrees are items. The main checkout is never one.
+
+1. The folder can't be read: **review**.
+2. Locked with `git worktree lock`: **keep**.
+3. A live claim covers it (see [Claims](#claims-and-done)): **keep**.
+4. Its `.git` file can't be read, or points somewhere other than this worktree's
+   registration in the repo (a clone or a copy replaced it): **review**.
+5. Any file under it can't be read: **review**.
+6. Contains a `.niceday-keep` file: **keep**.
+7. A running process has its working directory inside it: **keep**.
+8. Used within `worktree_idle_hours` (default 72; 1 if marked done): **keep**. "Used"
+   is the newest modification time of any file in it, and of its `HEAD`, `index` and
+   reflog in the repo.
+9. A rebase, merge, cherry-pick, revert or bisect is in progress: **review**.
+10. `git status` shows any uncommitted change or untracked file: **review**.
+11. Its commit is not on any local or remote branch: **review**.
+12. It has ignored files that are not known build output (`node_modules`, `target`,
+    `dist`, `.venv` and others in `regenerable`), such as `.env`: **review**.
+13. Otherwise: **tow**. Its branch stays in the repo.
+
+### Ghosts (registered worktrees whose folder is gone)
+
+Locked or claimed: **keep**. Used recently: **keep**. Commit on no branch: **review**.
+Otherwise **tow**, which moves only the leftover registration.
+
+### Agent homes (`--agents` or `scan_agent_homes`)
+
+Folders where Claude Code, Cursor and Codex keep worktrees (`~/.claude/worktrees`,
+`~/.claude-worktrees`, `~/.cursor/worktrees`, `$CODEX_HOME/worktrees`). A folder
+there whose `.git` is a file is matched to its repo and judged by the worktree rules.
+It goes to **review** if its `.git` file can't be read, points to a missing repo, or
+points to a registration that the repo records at another path (the folder was moved
+or copied without `git worktree repair`). In that last case the registered worktree or
+ghost it points to also goes to review: towing it would cut the folder off from git.
+A folder with a `.git` folder (a main checkout) is never an item.
+
+### Branches
+
+Towed only if all of these hold: the name matches an agent pattern (`agent/*`,
+`claude/*`, `codex/*`, `cursor/*` and others in `branch_patterns`), it is merged into
+the default branch, it is not the default branch, no worktree has it checked out, and
+it has not changed within `branch_idle_hours` (default 168). A matching branch that
+changed recently is **keep**; any other branch is not listed at all. The tow deletes the ref with git's old-value check, so it fails if the
+branch moved. Release re-creates it at the same commit.
+
+### Temp folders
+
+Folders matching `temp_globs` (such as `/tmp/claude-<uid>/<project>/<session>`).
+A symlink, or owned by another user: **keep**. Claimed: **keep**. Unreadable files:
+**review**. `.niceday-keep` file or a running process inside: **keep**. Used within
+`temp_idle_hours` (default 24): **keep**. Contains a git checkout or a socket:
+**review**. Otherwise **tow**.
+
+### Scratch files
+
+Untracked, not ignored, regular files matching `junk_patterns` (`*.orig`, `*.rej`,
+`*.bak`, `*.tmp`, `nohup.out`, `scratch_*`, `scratch-*`). Claimed or modified within
+`junk_idle_hours` (default 72): **keep**. Otherwise **tow**.
+
+## Right before each move
+
+A scan can be minutes old. Before moving each item, `tow`:
+
+1. Refuses everything if running processes could not be listed.
+2. Reads the claims again, so a claim made after the scan still stops the tow.
+3. Classifies the item again from scratch with the rules above.
+4. Refuses everything if the claims could not be read.
+5. Moves the item only if the fresh verdict is still tow. An item that changed or
+   disappeared becomes keep.
+
+Only one niceday process may use the lot at a time (a file lock). The lot record is
+written before anything moves, so an interrupted tow can still be released. A
+worktree is moved together with its `.git/worktrees/<name>` registration; if the
+second move fails, the first is undone.
+
+## Claims and done
+
+- `niceday claim <path> --by <agent> [--ttl 24h]`: the path and everything under it
+  are **keep** until the claim expires. A claim on something inside an item also keeps
+  the item, since towing would move the claimed part. The TTL is at most 30 days;
+  claim again to renew. Use a `.niceday-keep` file to keep something for good.
+- `niceday done <path>`: the idle time for that path and everything under it drops
+  to 1 hour. It never skips
+  any other check: uncommitted work still goes to review. If the item is used after
+  the done record, the record no longer applies. Done records lapse after 7 days.
+- `claim` after `done` makes the path claimed again.
+- Claims cover worktrees, ghosts, temp folders and scratch files. Branches are not
+  paths and are not covered.
+- Claims are files in `~/.niceday/claims`. **If any claim can't be read, nothing is
+  towed**: the unreadable one might be the claim that protects an item. Unreadable
+  files are never cleaned up automatically, so the error stays visible.
+
+## Impound lot and release
+
+Each lot entry is a folder under `~/.niceday/lot` named `MMDD-HHMM-<random>`, with an
+`entry.json` record. `niceday lot` lists them. `niceday release <id>` puts the item
+back, and refuses if something now exists at the original path or registration name.
+If the lot is on another filesystem, a move is a copy followed by deleting the
+original; this is the only place outside crush that deletes, and only after the copy
+succeeded.
+
+## Crush
+
+Crush deletes only lot entries older than the holding period (`lot_days`, default 7,
+minimum 1). On your machine it runs only when you type `niceday crush --yes`. A fleet
+node crushes only in tow mode, and only if started with `--allow-tow`.
+
+## MCP
+
+`niceday mcp [folder...]`:
+
+- has no crush tool, so an agent can never delete permanently through it;
+- fixes its folders at start; every path argument must be absolute and inside them;
+- only returns, tows and releases items from those folders (temp folders elsewhere,
+  such as `/tmp/claude-*`, are left to the CLI);
+- refuses to tow an item whose verdict is review, and rescans and rechecks every item
+  it tows.
+
+## Fleet
+
+- The server can set only the mode, idle times and holding period. Roots and patterns
+  are local to each node, so **the server can never send paths or patterns**, and a
+  compromised server can't point nodes at other folders.
+- Nodes clamp policy to a minimum idle time of 1 hour and a minimum holding period of
+  1 day, and only observe if the server is unreachable.
+- A node tows only if the policy says tow **and** it was started with `--allow-tow`.
+- The admin token (`NICEDAY_TOKEN` on the server) can do everything. A node token
+  (`niceday token add <node>`) can only read policy and report for its own node.
+  Tokens are stored as SHA-256 hashes; revocation needs no restart.
+- `serve --tls-cert --tls-key` serves HTTPS; `node --ca-cert` trusts a private CA.
+  Plain HTTP on a non-loopback address prints a warning.
+
+## Audit log
+
+The fleet server appends to `audit.jsonl` in its data folder: every tow and crush
+reported by a node, every policy change and every token added or revoked, each with
+who acted (`"by"`: the node name or `"admin"`). A local tow is recorded only in its
+lot entry; there is no local audit log.
+
+## Other protections
+
+- git runs with optional locks off (so a scan doesn't touch the index), hooks and
+  fsmonitor off (so a repo's config can't start programs), and inherited `GIT_*`
+  variables removed.
+- Policy values are clamped to safe ranges whatever their source, including the local
+  config file.
+
+## Known limits
+
+- **Squash-merged branches are not detected as merged,** so they are kept.
+- **Changes hidden from `git status` are invisible.** Files marked
+  `--skip-worktree` or `--assume-unchanged` with local edits look clean, so such a
+  worktree can be towed. Release brings it back intact; crush does not.
+- **Only working directories are checked for "in use".** A process with an open file
+  in a worktree but its working directory elsewhere is not seen, though recent writes
+  still count as use. Without root, usually only your own processes are visible.
+- **Moved worktrees are found only in agent homes.** A worktree folder moved
+  somewhere else without `git worktree repair` leaves a ghost registration. Towing
+  that ghost moves only the registration; the folder is untouched but git no longer
+  knows it until you release the ghost or run `git worktree repair`.
+- Remote branches and pull requests are not cleaned up.
+- Branches are not covered by claims.
+- Scratch files are not checked for `.niceday-keep` or running processes; only their
+  own age and claims.
+- Fleet: one server process with JSON state; one shared admin token (no SSO or
+  read-only users); node tokens never expire; no mutual TLS or certificate renewal;
+  no rate limiting; two `token` commands run at the same moment can lose a change.
+- macOS and Linux only.

@@ -1,7 +1,7 @@
 # Launch posts
 
-Ready to paste. Check the ship gate in [GTM.md](GTM.md) first, and cut any
-line about a feature that is not released.
+Ready to paste. Check the ship gate in [GTM.md](GTM.md) first: `v0.2.0` must
+be tagged, and plugin lines stay only if the plugin is on `main`.
 
 Repo: https://github.com/jasonmimick/nice-day-repo
 
@@ -73,8 +73,9 @@ review.
 
 Agents call it: niceday claim / niceday done from session hooks, or
 niceday mcp, a local MCP server with no crush tool. There is a Claude
-Code plugin. Fleet mode runs one policy server; each node decides
-locally and only observes until you turn towing on.
+Code plugin. Fleet mode runs one policy server with per-node tokens
+and TLS; each node decides locally and only observes until you turn
+towing on.
 
 The suggested install is a prompt you paste into your agent: it reads
 the README, installs, scans read-only, and asks before towing. There
@@ -139,8 +140,9 @@ the others' folders. One report: 100 GB across 61 Codex worktrees.
 https://techbytes.app/posts/how-to-clean-up-the-worktrees-claude-code-cursor-and/
 
 Nice Day Repo is a free CLI that scans Codex, Cursor and Claude Code
-worktrees, merged agent branches and temp folders, and labels each by
-the agent that made it.
+worktrees (`niceday scan --agents` looks in each tool's own folder),
+merged agent branches and temp folders, and labels each by the agent
+that made it.
 
 Nothing is deleted on the spot. Items are towed to an impound lot,
 `niceday release <id>` puts one back, and crush happens after 7 days.
@@ -282,7 +284,8 @@ What matters for a team:
 - Agents can call it from session hooks or a local MCP server that
   has no crush tool.
 - Fleet mode: one server holds policy, each node decides locally.
-  Nodes only observe until you turn towing on, and every tow is
+  Nodes only observe until you turn towing on. Each node has its
+  own revocable token, the server speaks TLS, and every tow is
   written to an audit log.
 
 It is early software. Start in observe mode.

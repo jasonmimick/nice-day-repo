@@ -51,18 +51,19 @@ Nice Day Repo never deletes on the spot. It works like a tow lot.
 - **keep**: in use or recent
 
 ```console
-$ niceday scan ~/code
-VERDICT  KIND      SIZE    ITEM
-tow      worktree  1.4 GB  ~/code/app-agent-12
-tow      ghost     0 B     /tmp/agent/pr-296
-review   worktree  1.4 GB  ~/code/app-agent-7
-review   worktree  11 MB   ~/code/app-agent-9
+$ niceday scan --agents ~/c
+VERDICT  KIND      AGENT   SIZE    ITEM
+tow      worktree  claude  1.4 GB  ~/c/app-ag-12
+tow      ghost     codex   0 B     /tmp/ag/pr-296
+review   worktree  -       1.4 GB  ~/c/app-ag-7
+review   worktree  cursor  11 MB   ~/c/app-ag-9
 
 2 to tow (1.4 GB), 2 to review (1.4 GB), 9 kept.
 ```
 
 (Shortened example. The real output also shows when each item was last used
-and why it got its verdict, such as "5 uncommitted changes".)
+and why it got its verdict, such as "5 uncommitted changes". `--agents` also
+looks in the folders where Claude Code, Cursor and Codex keep worktrees.)
 
 **Tow** moves items into an impound lot under `~/.niceday`. A worktree is moved
 together with its `.git/worktrees/<name>` entry. That is what makes the next
@@ -90,13 +91,18 @@ worktree you care about.
   `.env`
 - Anything used recently, or that a running process has as its working
   directory
+- Anything an agent has claimed
 - Locked worktrees, and anything with a `.niceday-keep` file
+- Worktrees moved or copied into an agent's worktree folder (with `--agents`)
 - Branches that aren't merged, or whose names don't look like an agent made
   them
 - Your main checkout
 
-Every item is checked again just before it moves. When the tool is unsure, the
-verdict is `review`. Losing work is worse than leaving clutter.
+If it can't list running processes or read the claims, it tows nothing.
+Every item is checked again just before it moves, with the claims read again. When the tool is unsure, the
+verdict is `review`. Losing work is worse than leaving clutter. Every check
+is listed in
+[SAFETY.md](https://github.com/jasonmimick/nice-day-repo/blob/main/docs/SAFETY.md).
 
 It knows where Claude Code, Codex and Cursor put their worktrees and labels
 each item by the agent that made it. Teaching it about another agent is a
@@ -113,9 +119,12 @@ here too.
   still gets every safety check. Uncommitted work still goes to review.
 - **`niceday mcp`.** A local MCP server with scan, lot, claim, done, tow and
   release. There is no crush tool. An agent cannot permanently delete anything
-  through it, and it cannot tow an item marked `review`.
-- **A Claude Code plugin** that claims on session start and marks done on
-  session end, so cleanup follows the work instead of a timer.
+  through it, it cannot tow an item marked `review`, and it only works inside
+  the folders it was started with. In Claude Code:
+  `claude mcp add niceday -- niceday mcp ~/code`.
+- **A Claude Code plugin** that adds the MCP server, claims on session start
+  and marks done on session end, so cleanup follows the work instead of a
+  timer. Install commands are in the README.
 
 If you build an agent harness or a worktree manager, this is the ask: call
 `niceday done` when a task ends, instead of deleting the folder. Your users get
@@ -126,11 +135,11 @@ an undo for free.
 There is a normal installer:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/\
-jasonmimick/nice-day-repo/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/jasonmimick/nice-day-repo/main/install.sh | sh
 ```
 
-It needs git, and puts one checksummed file in `~/.local/bin`. That is
+It runs on macOS or Linux, needs git, and puts one checksummed file in
+`~/.local/bin`. That is
 all.
 
 But the suggested install is a prompt. Paste it into Claude Code, Codex,
@@ -153,7 +162,13 @@ binary runs as a server and as a node.
   says so *and* it was started with `--allow-tow`.
 - In tow mode, nodes also crush items held past the holding period.
 - If the server is unreachable, nodes only observe.
-- Every tow and crush is written to an audit log on the server.
+- Each node gets its own token (`niceday token add <node>`). A node token can
+  only read policy and report for that node, and can be revoked without a
+  restart. The admin token stays on the server.
+- The server serves HTTPS with `--tls-cert` and `--tls-key`; nodes can trust
+  a private CA with `--ca-cert`.
+- Every tow, crush, policy change and token change is written to an audit log
+  on the server.
 
 The test suite runs 1,000 simulated nodes reporting at once. It is early
 software. Start in observe mode.
@@ -163,7 +178,9 @@ software. Start in observe mode.
 - macOS and Linux only.
 - Squash-merged branches are not detected as merged, so they are kept.
 - Remote branches and pull requests are not touched.
-- The fleet server keeps state in JSON files, in one process.
+- The fleet server keeps state in JSON files, in one process, with one admin
+  token. Node tokens don't expire until revoked.
+- Changes hidden from `git status` (`--skip-worktree`) are not seen.
 
 ## What's next
 

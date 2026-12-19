@@ -8,7 +8,7 @@
 <meta property="og:title" content="Nice Day Repo: curl brings it in. niceday takes it out.">
 <meta property="og:description" content="Free cleanup for AI agent leftovers, with an undo. Agents can call it themselves.">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://github.com/jasonmimick/nice-day-repo">
+<meta property="og:url" content="https://jasonmimick.github.io/nice-day-repo/">
 <meta property="og:image" content="https://jasonmimick.github.io/nice-day-repo/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cg fill='none' stroke='%230b6bcb' stroke-width='9' stroke-linecap='round'%3E%3Cpath d='M60 8v20'/%3E%3Ccircle cx='60' cy='36' r='8'/%3E%3Cpath d='M60 46v14M22 66a38 38 0 0 0 76 0l-10 8'/%3E%3C/g%3E%3Cg fill='%230b6bcb'%3E%3Ccircle cx='44' cy='64' r='5'/%3E%3Ccircle cx='76' cy='64' r='5'/%3E%3C/g%3E%3C/svg%3E">
@@ -241,11 +241,12 @@ https://github.com/jasonmimick/nice-day-repo
 1. Read its README. If niceday isn't installed, install it with:
    curl -fsSL https://raw.githubusercontent.com/jasonmimick/nice-day-repo/main/install.sh | sh
    If it says the folder is not on my PATH, use the full path it prints.
-2. Ask me which folder my code is in, then run: niceday scan &lt;folder&gt;
-   This is read-only.
+2. Ask me which folder my code is in, then run: niceday scan &lt;folder&gt; --agents
+   This is read-only. --agents also looks where Claude Code, Cursor and Codex
+   keep their own worktrees.
 3. Tell me in plain words what you found, how much space it uses, and anything
    marked "review" that might be unsaved work.
-4. Ask me before towing. If I say yes, run: niceday tow &lt;folder&gt; --yes
+4. Ask me before towing. If I say yes, run: niceday tow &lt;folder&gt; --agents --yes
    Then show me how to undo it with: niceday release &lt;id&gt;
 
 Never run niceday crush, and never delete anything yourself.</pre>
@@ -253,7 +254,7 @@ Never run niceday crush, and never delete anything yourself.</pre>
     <p class="note">Nothing moves until you say yes, and anything towed can be put back.</p>
 
     <h3>Or install it yourself</h3>
-    <p class="sub">macOS or Linux, with git. One file, to <code>~/.local/bin</code>, after a checksum check.</p>
+    <p class="sub">Runs on macOS or Linux and needs git. One file, to <code>~/.local/bin</code>, after a checksum check.</p>
     <div class="term-wrap">
       <button class="copy" type="button" data-copy="curl-text">Copy</button>
 <pre class="term" id="curl-text">curl -fsSL https://raw.githubusercontent.com/jasonmimick/nice-day-repo/main/install.sh | sh</pre>
@@ -298,16 +299,16 @@ Never run niceday crush, and never delete anything yourself.</pre>
     </ol>
 
     <div class="term-wrap" style="margin-top:20px">
-<pre class="term"><span class="c">$ niceday scan ~/code</span>
-VERDICT  KIND      SIZE    ITEM
-tow      worktree  1.4 GB  ~/code/app-agent-12
-tow      ghost     0 B     /tmp/agent/pr-296
-review   worktree  1.4 GB  ~/code/app-agent-7
-review   worktree  11 MB   ~/code/app-agent-9
+<pre class="term"><span class="c">$ niceday scan --agents ~/c</span>
+VERDICT  KIND      AGENT   SIZE    ITEM
+tow      worktree  claude  1.4 GB  ~/c/app-ag-12
+tow      ghost     codex   0 B     /tmp/ag/pr-296
+review   worktree  -       1.4 GB  ~/c/app-ag-7
+review   worktree  cursor  11 MB   ~/c/app-ag-9
 
 2 to tow (1.4 GB), 2 to review (1.4 GB), 9 kept.</pre>
     </div>
-    <p class="note">Shortened example output.</p>
+    <p class="note">Shortened example output. The real table also shows when each item was last used and why.</p>
   </section>
 
   <section id="safety">
@@ -319,6 +320,7 @@ review   worktree  11 MB   ~/code/app-agent-9
       <li>Commits that are on no branch</li>
       <li>Ignored files it doesn't recognize as build output, like <code>.env</code></li>
       <li>Anything used recently, or a running process's working directory</li>
+      <li>Anything an agent has claimed with <code>niceday claim</code></li>
       <li>Locked worktrees, and anything with a <code>.niceday-keep</code> file</li>
       <li>Branches that aren't merged, or don't look like an agent made them</li>
       <li>Your main checkout</li>
@@ -337,12 +339,15 @@ review   worktree  11 MB   ~/code/app-agent-9
       <div class="caller">
         <h3><code>niceday mcp</code></h3>
         <p>A local MCP server: scan, lot, claim, done, tow, release. There is no crush
-          tool, so an agent can't permanently delete anything through it.</p>
+          tool, so an agent can't permanently delete anything through it, and it stays
+          inside the folders you give it.</p>
+        <p style="margin-top:6px;word-break:break-word"><code>claude mcp add niceday -- niceday mcp ~/code</code></p>
       </div>
       <div class="caller">
         <h3>Claude Code plugin</h3>
-        <p>Claims on session start, marks done on session end. Cleanup follows the
-          work, not a timer.</p>
+        <p>Adds the MCP server, claims on session start, marks done on session end.
+          Cleanup follows the work, not a timer. Install steps are in the
+          <a href="https://github.com/jasonmimick/nice-day-repo#let-your-agent-call-it">README</a>.</p>
       </div>
     </div>
     <p class="note">Build an agent harness or worktree manager? Call <code>niceday done</code>
@@ -357,7 +362,9 @@ review   worktree  11 MB   ~/code/app-agent-9
       <li>Each node decides locally. The server can't choose which folders a node looks at.</li>
       <li>Nodes only observe until you turn towing on, and only tow if started with
         <code>--allow-tow</code>.</li>
-      <li>Every tow and crush is written to an audit log.</li>
+      <li>Each node has its own token that can only report for that node, and can be
+        revoked without a restart. The server speaks HTTPS.</li>
+      <li>Every tow, crush, policy change and token change is written to an audit log.</li>
     </ul>
     <p class="note">Early software. Start in observe mode.</p>
   </section>
@@ -369,6 +376,7 @@ review   worktree  11 MB   ~/code/app-agent-9
     <p class="sign">Tow-away zone &middot; Unattended worktrees will be impounded</p>
     <p>One Go binary, no dependencies. macOS and Linux. Free and open source under Apache-2.0.</p>
     <p><a href="https://github.com/jasonmimick/nice-day-repo">GitHub</a> &middot;
+       <a href="https://github.com/jasonmimick/nice-day-repo/blob/main/docs/SAFETY.md">Safety</a> &middot;
        <a href="https://github.com/jasonmimick/nice-day-repo/blob/main/docs/DESIGN.md">Design</a> &middot;
        <a href="https://github.com/jasonmimick/nice-day-repo/issues">Issues</a></p>
   </div>
