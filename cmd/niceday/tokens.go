@@ -59,11 +59,15 @@ func hashToken(t string) [32]byte { return sha256.Sum256([]byte(t)) }
 // addToken creates a token for node, replacing any token it had, and returns the
 // secret. The secret is not stored.
 func addToken(dir, node string) (secret string, replaced bool, err error) {
-	return addTokenRole(dir, node, "")
+	return addTokenRole(dir, node, "", false)
 }
 
 // addTokenRole is addToken with a role: "" for a node, "approver" for a person.
-func addTokenRole(dir, node, role string) (secret string, replaced bool, err error) {
+// Node and approver tokens share one name space. Adding a token under a name that
+// already has a token of the same role rotates it; a name held by a token of the
+// other role is refused unless replace is set, so adding approver "build-1" can't
+// silently cut off node "build-1" (or turn a person's token into a node's).
+func addTokenRole(dir, node, role string, replace bool) (secret string, replaced bool, err error) {
 	if role != "" && role != "approver" {
 		return "", false, fmt.Errorf("unknown role %q; the only role is approver", role)
 	}
@@ -76,6 +80,12 @@ func addTokenRole(dir, node, role string) (secret string, replaced bool, err err
 	tf, err := readTokens(dir)
 	if err != nil {
 		return "", false, err
+	}
+	for _, t := range tf.Tokens {
+		if t.Node == node && t.Role != role && !replace {
+			return "", false, fmt.Errorf("%q already has a %s token; pick another name, or add --replace to replace it with a %s token",
+				node, roleName(t.Role), roleName(role))
+		}
 	}
 	id, sec := make([]byte, tokenIDLen/2), make([]byte, 32)
 	rand.Read(id)
@@ -97,6 +107,13 @@ func addTokenRole(dir, node, role string) (secret string, replaced bool, err err
 	}
 	auditLocal(dir, map[string]any{"time": time.Now().UTC(), "by": "admin", "action": "token-add", "node": node, "role": role})
 	return secret, replaced, nil
+}
+
+func roleName(role string) string {
+	if role == "" {
+		return "node"
+	}
+	return role
 }
 
 func revokeToken(dir, node string) error {

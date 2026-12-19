@@ -27,6 +27,8 @@ import (
 //   - With --auto-tow (local only) or, in fleet mode, a server policy of tow plus
 //     --allow-tow: tow items whose verdict is tow and crush lot entries past the
 //     holding period, exactly as `niceday node` does.
+//   - With --crush: also crush lot entries past the holding period in approve mode.
+//     Without it, an approve-mode daemon never deletes anything.
 //   - Otherwise: create proposals for tow candidates and wait. A proposal is towed
 //     only when someone approves its ID (`niceday ctl approve`, or the dashboard in
 //     fleet mode), and only after a fresh scan and the recheck still say tow.
@@ -69,6 +71,7 @@ type daemonStatus struct {
 	Folders   []string     `json:"folders"`
 	Every     string       `json:"every"`
 	AutoTow   bool         `json:"auto_tow"`
+	Crush     bool         `json:"crush"` // crushes past the holding period in approve mode
 	Server    string       `json:"server,omitempty"`
 	Paused    bool         `json:"paused"`
 	PausedBy  string       `json:"paused_by,omitempty"`
@@ -82,6 +85,7 @@ type daemon struct {
 	every   time.Duration
 	ttl     time.Duration // how long a proposal can be approved
 	autoTow bool          // local only; in fleet mode the server's policy decides
+	crush   bool          // approve mode: crush lot entries past the holding period
 	fleet   *node         // nil when there is no server
 	clock   clock
 	home    string // ~/.niceday
@@ -262,7 +266,8 @@ func (d *daemon) cycle() (err error) {
 	store.expire(now)
 
 	var actions []Action
-	if !paused && (auto || len(dir.Decisions) > 0) {
+	crush := auto || d.crush
+	if !paused && (auto || crush || len(dir.Decisions) > 0) {
 		lot := Lot{cfg.Lot}
 		unlock, lerr := lot.lock()
 		if lerr != nil {
@@ -294,6 +299,9 @@ func (d *daemon) cycle() (err error) {
 					sum.Towed++
 					log.Printf("towed %s as %s", label(it), e.ID)
 				}
+			}
+			if crush {
+				// Only entries past the holding period (at least 1 day; clamp).
 				expired, _ := lot.Expired(cfg.Policy.LotDays)
 				for _, e := range expired {
 					if err := lot.Crush(e); err != nil {
@@ -512,7 +520,7 @@ func (d *daemon) status() daemonStatus {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	st := daemonStatus{Version: version, Since: d.since.UTC(), Folders: d.cfg.Roots, Every: d.every.String(),
-		AutoTow: d.autoTow, Paused: paused, PausedBy: by, Pending: n, Last: d.last, NextCycle: d.next.UTC()}
+		AutoTow: d.autoTow, Crush: d.crush, Paused: paused, PausedBy: by, Pending: n, Last: d.last, NextCycle: d.next.UTC()}
 	if d.fleet != nil {
 		st.Server = d.fleet.server
 		st.AutoTow = d.last.Mode == "auto-tow"
@@ -559,6 +567,53 @@ func (l *rotatingLog) open() error {
 	return nil
 }
 
+// oneLine escapes control characters in one log line, keeping its final newline, so
+// a file name or a server-sent string can't start a forged line in the log.
+func oneLine(b []byte) []byte {
+	body, nl := b, false
+	if len(body) > 0 && body[len(body)-1] == '\n' {
+		body, nl = body[:len(body)-1], true
+	}
+	clean := true
+	for _, c := range body {
+		if c < 0x20 && c != '\t' || c == 0x7f {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return b
+	}
+	out := make([]byte, 0, len(b)+8)
+	for _, c := range body {
+		switch {
+		case c == '\n':
+			out = append(out, '\\', 'n')
+		case c == '\r':
+			out = append(out, '\\', 'r')
+		case c < 0x20 && c != '\t' || c == 0x7f:
+			out = append(out, fmt.Sprintf("\\x%02x", c)...)
+		default:
+			out = append(out, c)
+		}
+	}
+	if nl {
+		out = append(out, '\n')
+	}
+	return out
+}
+
+// lineSafe writes each log line through oneLine. The log package makes one Write
+// per line.
+type lineSafe struct{ w io.Writer }
+
+func (l lineSafe) Write(b []byte) (int, error) {
+	if _, err := l.w.Write(oneLine(b)); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
 func (l *rotatingLog) Write(b []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -578,6 +633,40 @@ func (l *rotatingLog) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.f.Close()
+}
+
+// lockFile takes an exclusive flock on path for as long as the process holds it.
+func lockFile(path string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("another niceday daemon is running for this user (%s is locked)", path)
+	}
+	return func() { f.Close() }, nil
+}
+
+// writePrivate writes b to path as a new 0600 file renamed into place.
+func writePrivate(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // readToken returns the fleet token from file (which must be private) or from
@@ -628,6 +717,7 @@ func daemonCommand(args []string) error {
 	every := f.Duration("every", time.Hour, "time between scans")
 	ttl := f.Duration("proposal-ttl", defaultProposalTTL, "how long a tow proposal can be approved (10m to 168h)")
 	autoTow := f.Bool("auto-tow", false, "tow tow-verdict items and crush expired lot entries without asking (not with --server)")
+	crushFlag := f.Bool("crush", false, "in approve mode, also crush lot entries past the holding period (never while paused)")
 	server := f.String("server", "", "fleet server URL (optional)")
 	host, _ := os.Hostname()
 	name := f.String("name", host, "node name, with --server")
@@ -703,10 +793,11 @@ func daemonCommand(args []string) error {
 			if err := os.MkdirAll(filepath.Dir(tf), 0o700); err != nil {
 				return err
 			}
-			if err := os.WriteFile(tf, []byte(t+"\n"), 0o600); err != nil {
+			// A new private file renamed into place: an existing file that was
+			// readable by others never holds the token, even for a moment.
+			if err := writePrivate(tf, []byte(t+"\n")); err != nil {
 				return err
 			}
-			os.Chmod(tf, 0o600)
 			argv = append(argv, "--token-file="+tf)
 			fmt.Println("wrote the token to", tf, "(mode 600)")
 		}
@@ -725,9 +816,9 @@ func daemonCommand(args []string) error {
 	}
 	defer lw.Close()
 	if st, err := os.Stderr.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
-		log.SetOutput(io.MultiWriter(os.Stderr, lw))
+		log.SetOutput(lineSafe{io.MultiWriter(os.Stderr, lw)})
 	} else {
-		log.SetOutput(lw)
+		log.SetOutput(lineSafe{lw})
 	}
 
 	var fleet *node
@@ -749,6 +840,13 @@ func daemonCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	d.crush = *crushFlag
+	// One daemon per HOME, whatever --socket says: two would share proposals.json.
+	unlock, err := lockFile(filepath.Join(d.home, "daemon.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if *once {
 		return d.cycle()
 	}

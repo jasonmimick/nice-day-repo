@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -604,11 +605,11 @@ func TestServerApprovals(t *testing.T) {
 	s, ts, dir := fleet(t)
 	n1, _, _ := addToken(dir, "n1")
 	n2, _, _ := addToken(dir, "n2")
-	alice, _, err := addTokenRole(dir, "alice", "approver")
+	alice, _, err := addTokenRole(dir, "alice", "approver", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := addTokenRole(dir, "bob", "root"); err == nil {
+	if _, _, err := addTokenRole(dir, "bob", "root", false); err == nil {
 		t.Fatal("unknown role accepted")
 	}
 	id := newProposalID()
@@ -725,7 +726,7 @@ func TestDaemonApprovalThroughServer(t *testing.T) {
 	ts := httptest.NewServer(s.handler())
 	defer ts.Close()
 	tok, _, _ := addToken(filepath.Join(f.root, "data"), "box")
-	alice, _, _ := addTokenRole(filepath.Join(f.root, "data"), "alice", "approver")
+	alice, _, _ := addTokenRole(filepath.Join(f.root, "data"), "alice", "approver", false)
 	n := &node{name: "box", server: ts.URL, token: tok, client: ts.Client()}
 	d, _ := newDaemon(f.cfg, time.Hour, 0, false, n, realClock{})
 	if err := d.cycle(); err != nil {
@@ -759,3 +760,192 @@ func TestDaemonApprovalThroughServer(t *testing.T) {
 }
 
 func goosForTest() string { return runtime.GOOS }
+
+func TestTokenNameSpace(t *testing.T) {
+	dir := t.TempDir()
+	node, _, err := addToken(dir, "build-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An approver with a node's name must not replace the node's token.
+	if _, _, err := addTokenRole(dir, "build-1", "approver", false); err == nil || !strings.Contains(err.Error(), "--replace") {
+		t.Fatalf("approver over a node token: %v", err)
+	}
+	ts := &tokenStore{dir: dir}
+	if n, role := ts.lookup(node); n != "build-1" || role != "" {
+		t.Fatalf("node token broken by a refused add: %q %q", n, role)
+	}
+	alice, _, _ := addTokenRole(dir, "alice", "approver", false)
+	if _, _, err := addToken(dir, "alice"); err == nil {
+		t.Fatal("node token replaced an approver token")
+	}
+	// Same role rotates, as before.
+	alice2, replaced, err := addTokenRole(dir, "alice", "approver", false)
+	if err != nil || !replaced || ts.node(alice) != "" || ts.node(alice2) != "alice" {
+		t.Fatalf("approver rotation: %v %v", err, replaced)
+	}
+	// --replace swaps the role on purpose.
+	app, replaced, err := addTokenRole(dir, "build-1", "approver", true)
+	if err != nil || !replaced {
+		t.Fatalf("--replace: %v %v", err, replaced)
+	}
+	if ts.node(node) != "" {
+		t.Fatal("replaced node token still works")
+	}
+	if n, role := ts.lookup(app); n != "build-1" || role != "approver" {
+		t.Fatalf("replacement: %q %q", n, role)
+	}
+}
+
+// setTowed backdates a lot entry so it is past the holding period.
+func setTowed(t *testing.T, lot Lot, id string, when time.Time) {
+	t.Helper()
+	p := filepath.Join(lot.dir, id, "entry.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e Entry
+	json.Unmarshal(b, &e)
+	e.Towed = when
+	b, _ = json.Marshal(e)
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDaemonCrushFlag(t *testing.T) {
+	f := setupRepo(t)
+	a, b := f.worktree("a"), f.worktree("b")
+	f.age()
+	lot := Lot{f.cfg.Lot}
+	s := f.scanner()
+	unlock, err := lot.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, p := range []string{a, b} {
+		e, err := lot.Tow(s, f.find("worktree", p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, e.ID)
+	}
+	unlock()
+	// a is past the holding period (7 days); b is not.
+	setTowed(t, lot, ids[0], time.Now().Add(-8*24*time.Hour))
+	setTowed(t, lot, ids[1], time.Now().Add(-6*24*time.Hour))
+	count := func() int { es, _ := lot.Entries(); return len(es) }
+
+	// Approve mode without --crush never deletes.
+	d, _ := newDaemon(f.cfg, time.Hour, 0, false, nil, realClock{})
+	if err := d.cycle(); err != nil || count() != 2 {
+		t.Fatalf("approve mode without --crush crushed: %v, %d entries", err, count())
+	}
+	// With --crush, but paused: nothing.
+	d.crush = true
+	d.setPaused(true, "test")
+	if err := d.cycle(); err != nil || count() != 2 {
+		t.Fatalf("paused daemon crushed: %v, %d entries", err, count())
+	}
+	d.setPaused(false, "test")
+	if err := d.cycle(); err != nil {
+		t.Fatal(err)
+	}
+	es, _ := lot.Entries()
+	if len(es) != 1 || es[0].ID != ids[1] || d.status().Last.Crushed != 1 || !d.status().Crush {
+		t.Fatalf("crush: entries %+v, status %+v", es, d.status().Last)
+	}
+}
+
+func TestDaemonLogOneLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain\n":                     "plain\n",
+		"towed /tmp/x\nforged line\n": "towed /tmp/x\\nforged line\n",
+		"a\rb\x1b[31m\n":              "a\\rb\\x1b[31m\n",
+		"no newline":                  "no newline",
+	} {
+		if got := string(oneLine([]byte(in))); got != want {
+			t.Errorf("oneLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDaemonSingleInstance(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := lockFile(filepath.Join(dir, "daemon.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockFile(filepath.Join(dir, "daemon.lock")); err == nil {
+		t.Fatal("second daemon got the lock")
+	}
+	unlock()
+	u2, err := lockFile(filepath.Join(dir, "daemon.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2()
+	// A symlink planted at the lock path is not followed.
+	os.Symlink(filepath.Join(dir, "elsewhere"), filepath.Join(dir, "evil.lock"))
+	if _, err := lockFile(filepath.Join(dir, "evil.lock")); err == nil || exists(filepath.Join(dir, "elsewhere")) {
+		t.Fatal("lock followed a symlink")
+	}
+}
+
+func TestControlSocketSymlinkAndPeer(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	dir := filepath.Join(root, "nd")
+	os.Mkdir(dir, 0o700)
+	target := filepath.Join(root, "target")
+	write(t, target, "keep me")
+	sock := filepath.Join(dir, "s.sock")
+	os.Symlink(target, sock)
+	if _, err := listenControl(sock); err == nil {
+		t.Fatal("listened over a planted symlink")
+	}
+	if b, _ := os.ReadFile(target); string(b) != "keep me" || !exists(target) {
+		t.Fatal("symlink target touched")
+	}
+	os.Remove(sock)
+	// A symlink to a socket elsewhere is not removed through, either.
+	other := filepath.Join(root, "other.sock")
+	ol, err := net.Listen("unix", other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ol.Close() // leaves a stale socket file behind
+	os.Symlink(other, sock)
+	if _, err := listenControl(sock); err == nil {
+		t.Fatal("listened over a symlink to a socket")
+	}
+	os.Remove(sock)
+
+	l, err := listenControl(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err == nil {
+			c.Write([]byte("ok"))
+			c.Close()
+		}
+	}()
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "ok" {
+		t.Fatalf("own connection refused: %v", err)
+	}
+	if peerCheck {
+		if uid, ok := peerUID(c); !ok || uid != os.Getuid() {
+			t.Fatalf("peer uid %d %v", uid, ok)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -21,7 +22,9 @@ import (
 // The daemon's local control API: HTTP with JSON bodies on a unix socket,
 // ~/.niceday/niceday.sock. Access is controlled by the file system: the socket's
 // folder must belong to this user and be closed to everyone else (0700), and the
-// socket itself is 0600. Anyone who can connect is this user (or root).
+// socket itself is 0600. Anyone who can connect is this user (or root). On Linux
+// each connection's peer user ID is also checked (SO_PEERCRED), so the socket stays
+// closed to others even if its folder is opened up later.
 
 func defaultSocket() string {
 	home, _ := os.UserHomeDir()
@@ -74,7 +77,35 @@ func listenControl(path string) (net.Listener, error) {
 		l.Close()
 		return nil, err
 	}
-	return l, nil
+	return peerListener{l}, nil
+}
+
+// peerListener drops connections from other users where the peer's user ID can be
+// read. Root is let through: it can read and change the lot anyway.
+type peerListener struct{ net.Listener }
+
+func (pl peerListener) Accept() (net.Conn, error) {
+	for {
+		c, err := pl.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if peerAllowed(c) {
+			return c, nil
+		}
+		uid, _ := peerUID(c)
+		log.Printf("control socket: refused a connection from uid %d", uid)
+		c.Close()
+	}
+}
+
+// peerAllowed reports whether c comes from this user or root.
+func peerAllowed(c net.Conn) bool {
+	if !peerCheck {
+		return true
+	}
+	uid, ok := peerUID(c)
+	return ok && (uid == os.Getuid() || uid == 0)
 }
 
 func whoami() string {

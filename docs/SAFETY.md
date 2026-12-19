@@ -168,7 +168,9 @@ succeeded.
 
 Crush deletes only lot entries older than the holding period (`lot_days`, default 7,
 minimum 1). On your machine it runs only when you type `niceday crush --yes`. A fleet
-node crushes only in tow mode, and only if started with `--allow-tow`.
+node crushes only in tow mode, and only if started with `--allow-tow`. A daemon
+crushes in auto-tow mode, or in approve mode only if started with `--crush`, and
+never while paused.
 
 ## MCP
 
@@ -185,8 +187,9 @@ node crushes only in tow mode, and only if started with `--allow-tow`.
 
 `niceday daemon` runs on a schedule with no person watching. Unless it was started
 with `--auto-tow` (no server) or, with a server, the policy says tow and it was
-started with `--allow-tow`, it **tows only what someone approved**, and it never
-crushes.
+started with `--allow-tow`, it **tows only what someone approved**, and it crushes
+nothing unless it was also started with `--crush` (then only lot entries past the
+holding period, and never while paused).
 
 - It proposes only items whose verdict is tow. **Review items are never proposed,
   so they can't be approved.**
@@ -211,7 +214,11 @@ crushes.
   reached, the last pause flag it sent stays in force. A local pause can only be
   lifted locally.
 - `ctl` talks to `~/.niceday/niceday.sock`. The daemon refuses to start unless that
-  folder belongs to you and is closed to others (0700); the socket is 0600.
+  folder belongs to you and is closed to others (0700); the socket is 0600. It
+  refuses a symlink or any other non-socket file at the socket path, and removes a
+  stale socket without following links. On Linux each connection's peer user ID is
+  checked (`SO_PEERCRED`); only you and root get in. Only one daemon runs per user
+  (`~/.niceday/daemon.lock`).
 - Every decision on a pending proposal, and every pause and resume, goes in the
   local audit log with `proposal` and `by`. The server logs each approve, deny,
   pause and resume with who did it, and each approved tow with its proposal ID.
@@ -228,7 +235,9 @@ crushes.
 - A node tows only if the policy says tow **and** it was started with `--allow-tow`.
 - The admin token (`NICEDAY_TOKEN` on the server) can do everything. A node token
   (`niceday token add <node>`) can only read policy, read its own node's directives
-  and report for its own node. An approver token (`--role approver`) can only view
+  and report for its own node. Node and approver tokens share one set of names;
+  `token add` refuses a name held by a token of the other role unless given
+  `--replace`. An approver token (`--role approver`) can only view
   the dashboard and approve or deny proposals.
   Tokens are stored as SHA-256 hashes; revocation needs no restart.
 - `serve --tls-cert --tls-key` serves HTTPS; `node --ca-cert` trusts a private CA.
@@ -285,8 +294,9 @@ can't be written, the action still happens and niceday prints a warning on stder
   the shell running niceday.
 - Fleet: one server process with JSON state; one shared admin token (no SSO); node tokens never expire; no mutual TLS or certificate renewal;
   no rate limiting; two `token` commands run at the same moment can lose a change.
-- **The control socket trusts file permissions,** not the peer's credentials. Root
-  can always connect.
+- **On macOS the control socket trusts file permissions** (its private folder), not
+  the peer's credentials: reading them needs `LOCAL_PEERCRED`, which the Go standard
+  library does not expose. Root can always connect, on every system.
 - **Proposal expiry uses the machine's clock.** Setting the clock back makes
   proposals last longer.
 - macOS and Linux only.

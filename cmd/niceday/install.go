@@ -146,6 +146,15 @@ func installService(goos, home string, argv []string) (path, help string, err er
 	if err := checkArgs([]string{envPath}); err != nil {
 		return "", "", err
 	}
+	if goos == "linux" {
+		for _, a := range argv {
+			// A lone ";" separates commands in ExecStart=, quoted or not in some
+			// systemd versions.
+			if a == ";" {
+				return "", "", fmt.Errorf(`argument ";" can't go in a systemd unit`)
+			}
+		}
+	}
 	var content string
 	if goos == "darwin" {
 		content = launchdPlist(argv, home, envPath)

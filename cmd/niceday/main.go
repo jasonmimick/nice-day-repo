@@ -231,7 +231,7 @@ func loopback(hostport string) bool {
 }
 
 func tokenCommand(args []string) error {
-	const u = "usage: niceday token add|list|revoke [name] [--role approver] [--dir data-folder]"
+	const u = "usage: niceday token add|list|revoke [name] [--role approver] [--replace] [--dir data-folder]"
 	if len(args) == 0 {
 		return fmt.Errorf("%s", u)
 	}
@@ -240,11 +240,12 @@ func tokenCommand(args []string) error {
 	var dir string
 	f.StringVar(&dir, "dir", "niceday-data", "the server's data folder")
 	f.StringVar(&dir, "data", "niceday-data", "same as --dir")
+	replace := f.Bool("replace", false, "add: replace a token of the other role that has the same name")
 	role := f.String("role", "", `add: "approver" for a person who may view the dashboard and approve or deny proposals`)
 	pos := parse(f, args[1:])
 	switch {
 	case sub == "add" && len(pos) == 1:
-		secret, replaced, err := addTokenRole(dir, pos[0], *role)
+		secret, replaced, err := addTokenRole(dir, pos[0], *role, *replace)
 		if err != nil {
 			return err
 		}

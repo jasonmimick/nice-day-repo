@@ -190,7 +190,8 @@ when a person decides. An approval that does not tow is recorded with the reason
 `niceday token add <name> --role approver` creates a token for a person. It can view
 the dashboard and `/v1/nodes` and approve or deny proposals. It cannot read policy,
 change policy, pause, report or fetch directives. Approver and node tokens share one
-namespace of names, so adding one replaces any token of either kind with that name.
+namespace of names. Adding a token rotates one of the same role with that name; a
+name held by a token of the other role is refused unless `--replace` is given.
 
 ### Local control
 
@@ -199,7 +200,13 @@ The daemon serves HTTP with JSON on the unix socket `~/.niceday/niceday.sock`:
 `{"id"}`, `POST /v1/pause|resume|scan`. Requests may add `"by"` (an agent name) for
 the audit log. `niceday ctl` is the client. Access control is the file system: the
 socket's folder must belong to the user with mode 0700 (the daemon refuses to start
-otherwise) and the socket is 0600. Only one daemon can own a socket.
+otherwise) and the socket is 0600. A symlink or other file at the socket path is
+refused; a stale socket is removed with `remove(2)`, which does not follow links.
+On Linux the listener also drops connections whose peer user ID (`SO_PEERCRED`) is
+neither the user's nor root's. One daemon per user: it holds an flock on
+`~/.niceday/daemon.lock` (opened with `O_NOFOLLOW`) for its lifetime, including
+`--once`. Log lines have control characters escaped, so a file name or a
+server-sent string can't forge a line.
 
 ### Service install
 
@@ -248,11 +255,13 @@ none of them tows.
 - A copy of a live worktree outside the agent homes is not detected; towing the
   original cuts the copy off from git.
 - "In use" means a process's working directory; open files are not checked.
-- The control socket relies on file permissions; it does not check the peer's
-  credentials (root can always connect).
+- On macOS the control socket relies on file permissions; it does not check the
+  peer's credentials (no `LOCAL_PEERCRED` in the standard library). Root can always
+  connect.
 - Proposal expiry uses the node's wall clock; setting it back extends proposals.
-- A daemon in approval mode never crushes; run `niceday crush --yes` or use
-  `--auto-tow` to free the space.
+- A daemon in approval mode crushes only with `--crush` (entries past the holding
+  period, never while paused). Without it, run `niceday crush --yes` to free the
+  space.
 - macOS and Linux only.
 
 ## Open questions
