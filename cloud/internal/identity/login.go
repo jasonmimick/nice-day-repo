@@ -431,7 +431,7 @@ func (s *Service) magicConfirmCookie() string {
 
 var magicPage = template.Must(template.New("magic").Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<meta name="referrer" content="no-referrer"><title>Sign in to Nice Day Cloud</title></head>
+<meta name="referrer" content="same-origin"><title>Sign in to Nice Day Cloud</title></head>
 <body><main><h1>Sign in to Nice Day Cloud</h1>
 <p>Continue to finish signing in. The link works once and expires 15 minutes after it was sent.</p>
 <form method="post" action="{{.Action}}"><input type="hidden" name="confirm" value="{{.Confirm}}">
@@ -452,7 +452,11 @@ func (s *Service) handleMagicConfirm(w http.ResponseWriter, r *http.Request) {
 		MaxAge: int(session.MagicLinkTTL.Seconds()), HttpOnly: true, Secure: s.secure(), SameSite: http.SameSiteStrictMode})
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
-	h.Set("Referrer-Policy", "no-referrer")
+	// same-origin, not no-referrer: under no-referrer browsers send
+	// "Origin: null" on the form POST, which magicConfirmed must refuse. The
+	// page loads nothing and posts only to this origin, so the token in the
+	// URL never leaves it.
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	action := "/auth/magic/" + tok

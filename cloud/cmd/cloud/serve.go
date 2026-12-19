@@ -83,7 +83,9 @@ func apiRoutes(mux *http.ServeMux, d deps, c config) {
 		KeyLimit: ratelimit.APIKeys(), IngestURL: c.IngestURL, Tester: d.exporter, PathKey: d.pathKey != nil})
 	a.Routes(mux, d.ident.Middleware())
 	if c.WebDir != "" {
-		mux.Handle("GET /", spa(c.WebDir))
+		// "/" (every method) rather than "GET /": a method-specific catch-all
+		// conflicts with identity's method-less "/scim/v2/" in ServeMux.
+		mux.Handle("/", spa(c.WebDir))
 	}
 }
 

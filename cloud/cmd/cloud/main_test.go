@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +76,9 @@ func TestRoles(t *testing.T) {
 	// cloud all: api + ingest + worker.
 	vars["NICEDAY_DB_SECRET"] = "api"
 	vars["NICEDAY_PATH_KEY_SECRET"] = "pathkey"
+	web := t.TempDir() // the console next to identity's routes (no ServeMux conflicts)
+	os.WriteFile(filepath.Join(web, "index.html"), []byte("<!doctype html>console"), 0o644)
+	vars["NICEDAY_WEB_DIR"] = web
 	addr := freeAddr(t)
 	vars["NICEDAY_ADDR"] = addr
 	actx, stop := context.WithCancel(ctx)
@@ -107,6 +112,13 @@ func TestRoles(t *testing.T) {
 		t.Fatalf("policy via cloud all: %v %v", res.StatusCode, err)
 	}
 	res.Body.Close()
+	for _, p := range []string{"/", "/setup", "/fleets/ci"} {
+		res, err = http.Get(base + p)
+		if err != nil || res.StatusCode != 200 || res.Header.Get("Content-Security-Policy") != consoleCSP {
+			t.Fatalf("console %s: %v %v", p, res.StatusCode, err)
+		}
+		res.Body.Close()
+	}
 	// Console API without a credential: 401, with security headers.
 	res, _ = http.Get(base + "/api/v1/orgs/roles-org")
 	res.Body.Close()

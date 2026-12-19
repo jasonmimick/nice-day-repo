@@ -57,6 +57,11 @@ func spa(dir string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		hidden := strings.Contains(p, "/.")
 		f := filepath.Join(dir, filepath.FromSlash(p))
 		if st, err := os.Stat(f); err == nil && !st.IsDir() && !hidden && p != "/index.html" {

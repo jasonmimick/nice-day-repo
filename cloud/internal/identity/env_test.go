@@ -238,6 +238,11 @@ func (e *env) useLink(l string, session ...string) resp {
 	if g.code != 200 {
 		return g
 	}
+	// Browsers send "Origin: null" on a form POST from a no-referrer page, so
+	// the confirm page must not be one (the check refuses null).
+	if rp := g.hdr.Get("Referrer-Policy"); rp == "no-referrer" || strings.Contains(string(g.body), `content="no-referrer"`) {
+		e.t.Fatalf("confirm page is no-referrer (%q): browsers would post Origin: null", rp)
+	}
 	ck, val := e.confirmOf(g)
 	for _, sc := range session {
 		ck += "; nd_session=" + sc

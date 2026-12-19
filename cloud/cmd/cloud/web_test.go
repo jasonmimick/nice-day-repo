@@ -45,6 +45,7 @@ func TestSPA(t *testing.T) {
 		{"GET", "/v1/nope", 404, "not_found", ""},
 		{"GET", "/auth/nope", 404, "not_found", ""},
 		{"GET", "/scim/v2", 404, "not_found", ""},
+		{"POST", "/fleets", 405, "method not allowed", ""},
 	} {
 		req := httptest.NewRequest(c.method, "http://x"+c.path, nil)
 		req.URL.Path = c.path

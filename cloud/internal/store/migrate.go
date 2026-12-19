@@ -215,6 +215,14 @@ func ensureLogin(ctx context.Context, conn *pgx.Conn, l Login) error {
 	if _, err := conn.Exec(ctx, sql); err != nil {
 		return fmt.Errorf("migrate: login %s: %w", user, mapErr(err))
 	}
+	// Installs that revoke CONNECT from PUBLIC (compose, hardened servers) need
+	// an explicit grant; it is harmless where PUBLIC still has it.
+	if err := conn.QueryRow(ctx, `SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), $1::text)`, user).Scan(&sql); err != nil {
+		return mapErr(err)
+	}
+	if _, err := conn.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("migrate: grant connect to %s: %w", user, mapErr(err))
+	}
 	for _, g := range l.Groups {
 		if !allowedGroups[g] {
 			return fmt.Errorf("migrate: unknown group %q", g)
