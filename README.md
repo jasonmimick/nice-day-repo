@@ -1,25 +1,29 @@
 <p align="center"><img src="docs/logo.svg" alt="" width="96"></p>
 <h1 align="center">Nice Day Repo</h1>
-<p align="center"><em>"They took my worktree!?"</em><br>Yes. You weren't using it. Have a nice day.</p>
+<p align="center"><strong>curl brings it in. niceday takes it out.</strong><br>
+<em>"They took my worktree!?"</em> Yes. You weren't using it. Have a nice day.</p>
 
 Coding agents leave things behind: git worktrees, merged branches, temp folders,
-scratch files. Nice Day Repo repossesses them.
+scratch files. `niceday` is the free, standard cleanup tool that agents call
+themselves (MCP, plugin, claim/done hooks) and that people run too.
 
-It doesn't delete anything on the spot. Abandoned items are **towed** to an impound
-lot, where you can **release** them. After 7 days they can be **crushed**.
+Nothing is deleted on the spot. Abandoned items are **towed** to an impound lot,
+where you can **release** them. After 7 days they can be **crushed**. Cleanup you
+can undo, across every agent.
 
 ```console
-$ niceday scan ~/code
-VERDICT  KIND      SIZE    LAST USED    ITEM                   REASON
-tow      worktree  1.4 GB  16 days ago  ~/code/app-agent-12    idle and clean; branch agent/12 stays in the repo
-tow      ghost     0 B     31 days ago  /tmp/agent/pr-296      folder is gone; only the git registration is left
-review   worktree  1.4 GB  15 days ago  ~/code/app-agent-7     commits are on no branch
-review   worktree  11 MB   22 days ago  ~/code/app-agent-9     5 uncommitted changes
+$ niceday scan --agents ~/c
+VERDICT  KIND      AGENT   SIZE    ITEM
+tow      worktree  claude  1.4 GB  ~/c/app-ag-12
+tow      ghost     codex   0 B     /tmp/ag/pr-296
+review   worktree  -       1.4 GB  ~/c/app-ag-7
+review   worktree  cursor  11 MB   ~/c/app-ag-9
 
 2 to tow (1.4 GB), 2 to review (1.4 GB), 9 kept.
 ```
 
-(Example output.)
+(Example output, trimmed to fit a phone. The real table also shows LAST USED and
+a REASON for each item, such as "5 uncommitted changes".)
 
 ## Get started
 
@@ -32,11 +36,12 @@ https://github.com/jasonmimick/nice-day-repo
 1. Read its README. If niceday isn't installed, install it with:
    curl -fsSL https://raw.githubusercontent.com/jasonmimick/nice-day-repo/main/install.sh | sh
    If it says the folder is not on my PATH, use the full path it prints.
-2. Ask me which folder my code is in, then run: niceday scan <folder>
-   This is read-only.
+2. Ask me which folder my code is in, then run: niceday scan <folder> --agents
+   This is read-only. --agents also looks where Claude Code, Cursor and Codex
+   keep their own worktrees.
 3. Tell me in plain words what you found, how much space it uses, and anything
    marked "review" that might be unsaved work.
-4. Ask me before towing. If I say yes, run: niceday tow <folder> --yes
+4. Ask me before towing. If I say yes, run: niceday tow <folder> --agents --yes
    Then show me how to undo it with: niceday release <id>
 
 Never run niceday crush, and never delete anything yourself.
@@ -44,73 +49,114 @@ Never run niceday crush, and never delete anything yourself.
 
 Nothing moves until you say yes, and anything towed can be put back.
 
-## Install it yourself
-
-On macOS or Linux, with git:
+Or install it yourself. It runs on macOS or Linux and needs git:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jasonmimick/nice-day-repo/main/install.sh | sh
 ```
 
-It installs one file, to `~/.local/bin`, after checking its checksum. There is nothing
-else to install. To remove it, delete that file and, once your lot is empty, `~/.niceday`.
-With Go, you can build it yourself:
+It installs one file, to `~/.local/bin`, after checking its checksum. To remove it,
+delete that file and, once your lot is empty, `~/.niceday`. With Go:
 `go install github.com/jasonmimick/nice-day-repo/cmd/niceday@latest`
+
+## Let your agent call it
+
+**MCP.** `niceday mcp` is a local stdio server with `scan`, `lot`, `claim`, `done`,
+`tow` and `release`. It has no crush tool, refuses to tow anything marked review,
+and only touches the folders it was started with.
+
+```sh
+claude mcp add niceday -- niceday mcp ~/code
+```
+
+Other clients: `{"mcpServers": {"niceday": {"command": "niceday", "args": ["mcp", "/home/me/code"]}}}`
+
+**Claude Code plugin.** Adds the MCP server and a `/niceday` skill, claims the
+session's folder when it starts and marks it done when it ends:
+
+```text
+/plugin marketplace add jasonmimick/nice-day-repo
+/plugin install niceday@nice-day-repo
+```
+
+**Hooks.** Any harness can tell niceday when work starts and ends:
+
+```sh
+niceday claim "$WT" --by my-harness  # start: kept while claimed
+niceday done "$WT"                   # end: towable after 1h idle
+```
+
+A claim lasts 24 hours (`--ttl`; claim again to renew). `done` skips no safety
+check. Both write one small file, so they fit in short hook time limits.
 
 ## Use
 
 ```sh
-niceday scan ~/code          # read-only
-niceday tow ~/code --yes     # move abandoned items to the lot
-niceday lot                  # see what is there
-niceday release <id>         # put one back
-niceday crush --yes          # permanently delete items held past 7 days
+niceday scan ~/code       # read-only
+niceday tow ~/code --yes  # move abandoned items to the lot
+niceday lot               # see what is there
+niceday release <id>      # put one back
+niceday crush --yes       # delete items held 7+ days
+niceday claims            # list claims
 ```
 
-Disk space is freed when items are crushed, not when they are towed.
+Add `--agents` to `scan` and `tow` to also look where Claude Code, Cursor and Codex
+keep worktrees.
+
+Without `--yes`, `tow` and `crush` only show what they would do. Disk space is freed
+when items are crushed, not when they are towed.
 
 ## What it won't tow
 
-- Anything with uncommitted changes
+- Anything with uncommitted changes, or a rebase, merge or bisect in progress
 - Commits that are on no branch
 - Worktrees with ignored files it doesn't recognise as build output, such as `.env`
 - Anything used recently, or that a running process has as its working directory
+- Anything claimed by an agent, including folders with a claimed path inside
 - Locked worktrees, and anything containing a `.niceday-keep` file
+- Moved or copied worktrees that `--agents` finds in agent folders (sent to review)
 - Branches that aren't merged, or whose names don't look like an agent made them
 - Your main checkout
 
-Every item is checked again just before it moves. The full rules are in
-[docs/DESIGN.md](docs/DESIGN.md).
+If running processes or the claims can't be read, nothing is towed. Every item is
+checked again just before it moves. The full model is in [docs/SAFETY.md](docs/SAFETY.md).
 
-## Run it across a fleet
+## Fleet
 
 For many machines running agents, one server holds the policy and shows what every
-node has found. Each node makes its own decisions.
+node found. Each node scans and decides for itself.
 
 ```sh
-export NICEDAY_TOKEN=$(openssl rand -hex 24)   # same value on the server and nodes
+# server
+export NICEDAY_TOKEN=$(openssl rand -hex 24)  # admin
+niceday token add build-07   # prints a node token once
+niceday serve --addr 0.0.0.0:8484 \
+  --tls-cert cert.pem --tls-key key.pem
 
-niceday serve --addr 127.0.0.1:8484
-niceday node --server http://127.0.0.1:8484 --allow-tow ~/code
+# node build-07
+export NICEDAY_TOKEN=<node token>
+niceday node --server https://fleet.example:8484 \
+  --name build-07 --allow-tow ~/code
 ```
 
-Open the server URL and sign in with any username and the token as the password.
-
-Nodes only observe until you turn towing on. This is also the off switch:
+Nodes only observe until an admin turns towing on. This is also the off switch:
 
 ```sh
-curl -X PUT http://127.0.0.1:8484/v1/policy -H "Authorization: Bearer $NICEDAY_TOKEN" \
+curl -X PUT https://fleet.example:8484/v1/policy \
+  -H "Authorization: Bearer $NICEDAY_TOKEN" \
   -H 'Content-Type: application/json' -d '{"mode":"tow"}'
 ```
 
 - A node tows only if the policy says so **and** it was started with `--allow-tow`.
+- A node token can only read policy and report for its own node.
+  `niceday token revoke <node>` takes effect without a restart.
 - The server can't choose which folders or patterns a node looks at.
 - In tow mode, nodes also crush items held past the holding period.
-- Every tow and crush is written to `audit.jsonl` on the server.
+- Every tow, crush, policy change and token change is written to `audit.jsonl`.
+- Open the server URL in a browser and sign in with any username and the admin
+  token as the password. Use `node --ca-cert` for a private CA.
 
-The test suite has 1,000 simulated nodes reporting at once. The server is a single
-process with one shared token, and needs a TLS proxy in front of it. It is early
-software: start in observe mode.
+It is early software: one server process with JSON state. Start in observe mode.
 
 ## Configure
 
@@ -120,13 +166,22 @@ Optional, in `~/.niceday/config.json`. Anything left out keeps its default.
 {
   "roots": ["/home/me/code"],
   "policy": { "worktree_idle_hours": 72, "temp_idle_hours": 24, "lot_days": 7 },
-  "branch_patterns": ["agent/*", "claude/*", "codex/*"]
+  "branch_patterns": ["agent/*", "claude/*", "codex/*"],
+  "scan_agent_homes": true
 }
 ```
+
+## Docs
+
+- [docs/SAFETY.md](docs/SAFETY.md): every check, in plain words, and the known limits
+- [docs/DESIGN.md](docs/DESIGN.md): design, verdict rules, fleet credentials
+- [docs/DESIGN-integrations.md](docs/DESIGN-integrations.md): claims, MCP, plugins
+- [docs/COMPARISON.md](docs/COMPARISON.md): how it compares with other cleanup
 
 ## Contribute
 
 The most useful contribution is teaching it about another agent: where it puts temp
-files and how it names branches. Those lists are in `cmd/niceday/policy.go`.
+files and worktrees, and how it names branches. Those lists are in
+`cmd/niceday/policy.go` and `cmd/niceday/agents.go`. Start with [AGENTS.md](AGENTS.md).
 
-Apache-2.0
+Free and open source, Apache-2.0.

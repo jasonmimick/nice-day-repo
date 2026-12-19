@@ -22,18 +22,24 @@ session is the win.
 
 ## Ship gate: check before any public post
 
-Some copy in `docs/launch/` describes features that other branches are building
-now. Before posting anything, confirm each one is merged to `main` and in a
-tagged release. If one is not, cut it from the copy.
+Status on `ws/docs`, 2026-12-18. Built and merged into this branch: claims (`claim`, `done`,
+`claims`), `niceday mcp` (no crush tool), agent homes (`--agents`: Claude Code,
+Cursor and Codex worktree folders, labeled by agent), per-node fleet tokens
+(`niceday token add|list|revoke`) and TLS (`serve --tls-cert/--tls-key`,
+`node --ca-cert`). The README and [SAFETY.md](../SAFETY.md) describe them.
 
-- [ ] `niceday claim` and `niceday done`
-- [ ] `niceday mcp` (local stdio MCP server, with no crush tool)
-- [ ] Claude Code plugin (MCP server, `/niceday` skill, session hooks)
-- [ ] Worktrees in Claude Code, Cursor and Codex folders found and labeled by agent
-- [ ] Per-node fleet tokens, and TLS on the server
-- [ ] A tagged release exists, so `install.sh` has binaries to download
-- [ ] README describes all of the above (the README is owned elsewhere; the
-      site and posts must not promise more than it does)
+Still open:
+
+- [ ] **Release v0.2.0.** The latest tag is `v0.1.0`, which has none of the
+      features above. `install.sh` downloads the latest release, so until
+      `v0.2.0` is tagged, the paste-in prompt installs a binary without
+      `--agents`, `claim`, `done` or `mcp`. **JASON** tags it from `main`.
+- [ ] **Claude Code plugin** merged to `main`. It is being built on another
+      branch. Until it lands, cut plugin lines from the posts or say "coming".
+      The install commands live in one place, the README section "Let your
+      agent call it"; correct them there if they change.
+- [ ] `docs/` changes from `ws/docs` merged to `main`, so the README, site
+      and posts agree.
 
 ## Audience
 
@@ -165,13 +171,13 @@ not the pitch. Link the repo once.
 
 Pick a Tuesday or Wednesday. Times are US Eastern.
 
-1. **Day before.** Pass the ship gate. Tag a release. Run the paste-in prompt
+1. **Day before.** Pass the ship gate. Tag `v0.2.0`. Run the paste-in prompt
    in Claude Code, Codex and Cursor on a fixture folder and check each one
    asks before towing. Turn on GitHub Pages. Set the repo description, topics
-   and social preview (`site/og.svg`, exported to PNG).
+   and social preview (`site/og.png`).
 2. **8:00.** Publish the launch blog post (repo `docs/` or DEV).
 3. **8:30.** Show HN. Stay in the thread for the first three hours. Answer every
-   safety question with the specific rule and a link to `docs/DESIGN.md`.
+   safety question with the specific rule and a link to `docs/SAFETY.md`.
 4. **9:30.** X thread. LinkedIn post.
 5. **11:00.** r/ClaudeAI.
 6. **14:00.** r/ChatGPTCoding.
@@ -225,33 +231,33 @@ The targets are guesses. The real signal is whether a harness ships a call.
 
 ## GitHub Pages
 
-The landing page is `site/index.html`, with `site/og.svg` as the social card.
-It is one self-contained file.
+The landing page is `site/index.html`, one self-contained file, with
+`site/og.png` (a 1200x630 render of `site/og.svg`) as the social card.
 
-Pages can publish from the repo root or `/docs`, not from `/site`. Two options:
+`.github/workflows/pages.yml` deploys `site/` with GitHub's Pages actions. It
+runs on a push to `main` that changes `site/**`, or by hand
+(`workflow_dispatch`). It needs Pages turned on first: **JASON** goes to
+Settings > Pages > Source and picks **GitHub Actions**, then runs the workflow
+once from the Actions tab.
 
-1. **Simplest:** In Settings > Pages, choose "GitHub Actions" as the source and
-   add the standard static-site workflow that uploads `site/`. This repo does
-   not include that workflow; adding it is a decision for Jason.
-2. **No workflow:** Move or copy the page into `docs/` and publish from
-   `main` / `/docs`. This would also publish the other files in `docs/`.
+The site is served at `https://jasonmimick.github.io/nice-day-repo/`. The
+page's `og:image` is `https://jasonmimick.github.io/nice-day-repo/og.png`;
+change it if Pages is served from another URL.
 
-The page links to the repo with absolute URLs, so it works from either place.
-
-GitHub's social preview accepts PNG or JPG, not SVG. `site/og.png` is a
-1200x630 render of `site/og.svg`; upload it under Settings > Social preview.
-The page's `og:image` points to
-`https://jasonmimick.github.io/nice-day-repo/og.png`. Change it if Pages is
-served from another URL.
+GitHub's repo social preview accepts PNG or JPG, not SVG. Upload
+`site/og.png` under Settings > Social preview.
 
 ## Only Jason can do these
 
 These need Jason's accounts or decisions. Nothing in this branch does them.
 
 - [ ] **JASON:** Confirm the ship gate above.
-- [ ] **JASON:** Tag the release.
-- [ ] **JASON:** Turn on GitHub Pages (pick option 1 or 2 above).
-- [ ] **JASON:** Set repo description, website URL, topics (`ai-agents`,
+- [ ] **JASON:** Tag `v0.2.0` from `main` before any post, and check that
+      `install.sh` installs it (`niceday version` prints `niceday v0.2.0`).
+- [ ] **JASON:** Turn on GitHub Pages: Settings > Pages > Source: GitHub
+      Actions. Then run the `pages` workflow once.
+- [ ] **JASON:** Set repo description, website URL
+      (`https://jasonmimick.github.io/nice-day-repo/`), topics (`ai-agents`,
       `git-worktree`, `claude-code`, `codex`, `cursor`, `cli`, `mcp`) and the
       social preview image.
 - [ ] **JASON:** Post Show HN, Reddit, X, LinkedIn, Lobsters, DEV.

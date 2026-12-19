@@ -30,6 +30,10 @@ A utility that every agent calls has to be safe to call without thinking. So
 - **When unsure, the answer is review.** A person decides.
 - **Only crush deletes,** and only items held past 7 days.
 
+It also looks across agents. `niceday scan --agents` checks the folders where
+Claude Code, Cursor and Codex keep their worktrees, and labels each item by the
+agent that made it. One set of rules for all of them.
+
 One binary, standard library only. No network unless you turn on fleet mode.
 
 ## How agents call it
@@ -49,7 +53,11 @@ work, not a clock. Both are small local writes, fast enough for session hooks.
 For agents that speak MCP, `niceday mcp` runs a local server with scan, lot,
 claim, done, tow and release. There is no crush tool. An agent cannot
 permanently delete anything through it, and it cannot tow an item a person
-should review.
+should review. It only works inside the folders it was started with:
+
+```sh
+claude mcp add niceday -- niceday mcp ~/code
+```
 
 The Claude Code plugin wires this up: claim at session start, done at session
 end.
