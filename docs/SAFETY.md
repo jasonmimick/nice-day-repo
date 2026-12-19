@@ -45,16 +45,41 @@ Only linked worktrees are items. The main checkout is never one.
    is the newest modification time of any file in it, and of its `HEAD`, `index` and
    reflog in the repo.
 9. A rebase, merge, cherry-pick, revert or bisect is in progress: **review**.
-10. `git status` shows any uncommitted change or untracked file: **review**.
-11. Its commit is not on any local or remote branch: **review**.
-12. It has ignored files that are not known build output (`node_modules`, `target`,
+10. Any file is marked `--assume-unchanged` or `--skip-worktree` (a lowercase tag or
+    `S` in `git ls-files -v`): **review**, "has files git is told to ignore changes
+    in". `git status` does not look at those files, so their edits are invisible. A
+    marked file is enough; niceday does not try to tell whether it was edited. A
+    sparse checkout marks every file outside its cone skip-worktree, so a sparse
+    worktree is always review.
+11. `git status` shows any uncommitted change or untracked file: **review**.
+12. Its commit is not on any local or remote branch: **review**.
+13. It has ignored files that are not known build output (`node_modules`, `target`,
     `dist`, `.venv` and others in `regenerable`), such as `.env`: **review**.
-13. Otherwise: **tow**. Its branch stays in the repo.
+14. Otherwise: **tow**. Its branch stays in the repo.
 
 ### Ghosts (registered worktrees whose folder is gone)
 
-Locked or claimed: **keep**. Used recently: **keep**. Commit on no branch: **review**.
-Otherwise **tow**, which moves only the leftover registration.
+A registration in `.git/worktrees/<name>` whose worktree has no `.git` file. Locked
+or claimed: **keep**. Used recently: **keep**. Commit on no branch: **review**. Then
+it is towed only if all of these hold; otherwise **review**:
+
+1. The folder the registration names is missing, not only its `.git` file. A folder
+   that is still there (its `.git` file deleted) may hold work.
+2. The registration's `gitdir` file, read again, still names `<that folder>/.git`.
+3. git agrees: `git worktree prune --dry-run -v` reports this registration's gitdir
+   as pointing to a non-existent location. Nothing is pruned.
+4. No folder points to the registration from elsewhere (a worktree moved by hand
+   without `git worktree repair`). niceday walks the scan folders, the repo and, with
+   `--agents`, the agent homes, with no depth limit and without following symlinks,
+   and reads every `.git` file (a folder inside another searched folder is walked
+   once; a `.git` that is not a regular file, such as a FIFO or a symlink to a
+   device, names nothing and is skipped). A `.git` file that points to this registration, or
+   that names a missing `.../worktrees/<name>` folder with the same name (a moved
+   worktree with a relative gitdir), means review. If any folder or `.git` file in
+   that walk can't be read, the search is incomplete and the verdict is review.
+
+The walk is repeated right before the move. The tow moves only the leftover
+registration.
 
 ### Agent homes (`--agents` or `scan_agent_homes`)
 
@@ -87,8 +112,15 @@ A symlink, or owned by another user: **keep**. Claimed: **keep**. Unreadable fil
 ### Scratch files
 
 Untracked, not ignored, regular files matching `junk_patterns` (`*.orig`, `*.rej`,
-`*.bak`, `*.tmp`, `nohup.out`, `scratch_*`, `scratch-*`). Claimed or modified within
-`junk_idle_hours` (default 72): **keep**. Otherwise **tow**.
+`*.bak`, `*.tmp`, `nohup.out`, `scratch_*`, `scratch-*`), in a repo's main checkout.
+
+1. Claimed: **keep**.
+2. A `.niceday-keep` file in the file's folder, any folder above it, or the repo
+   root: **keep**. If one of those folders can't be checked: **review**.
+3. A running process has its working directory in the file's folder or below it:
+   **keep**. A process in a folder above it (such as the repo root) does not count.
+4. Modified within `junk_idle_hours` (default 72): **keep**.
+5. Otherwise **tow**.
 
 ## Right before each move
 
@@ -167,34 +199,50 @@ node crushes only in tow mode, and only if started with `--allow-tow`.
 
 The fleet server appends to `audit.jsonl` in its data folder: every tow and crush
 reported by a node, every policy change and every token added or revoked, each with
-who acted (`"by"`: the node name or `"admin"`). A local tow is recorded only in its
-lot entry; there is no local audit log.
+who acted (`"by"`: the node name or `"admin"`).
+
+Every machine also keeps a local log, `~/.niceday/audit.jsonl`: one JSON line for
+each successful tow, release and crush done there, whether by the CLI, MCP or a fleet
+node. Each line has `time`, `action`, `kind`, `path` (the branch name for a branch),
+`repo`, `lot_id` and `reason`. A tow or crush that failed part way, leaving
+something moved, is recorded with a reason starting `incomplete:`. Each line is
+written with one `O_APPEND` write, so lines from two processes never mix. If the log
+can't be written, the action still happens and niceday prints a warning on stderr.
 
 ## Other protections
 
 - git runs with optional locks off (so a scan doesn't touch the index), hooks and
-  fsmonitor off (so a repo's config can't start programs), and inherited `GIT_*`
-  variables removed.
+  fsmonitor off (so a repo's config can't start programs), inherited `GIT_*`
+  variables removed, and `LC_ALL=C` with `LANGUAGE` cleared, so a translated git
+  can't change the output niceday parses.
 - Policy values are clamped to safe ranges whatever their source, including the local
   config file.
 
 ## Known limits
 
 - **Squash-merged branches are not detected as merged,** so they are kept.
-- **Changes hidden from `git status` are invisible.** Files marked
-  `--skip-worktree` or `--assume-unchanged` with local edits look clean, so such a
-  worktree can be towed. Release brings it back intact; crush does not.
 - **Only working directories are checked for "in use".** A process with an open file
   in a worktree but its working directory elsewhere is not seen, though recent writes
   still count as use. Without root, usually only your own processes are visible.
-- **Moved worktrees are found only in agent homes.** A worktree folder moved
-  somewhere else without `git worktree repair` leaves a ghost registration. Towing
-  that ghost moves only the registration; the folder is untouched but git no longer
-  knows it until you release the ghost or run `git worktree repair`.
+- **Moved worktrees are found only where niceday looks.** A worktree folder moved
+  outside the scan folders, the repo and the agent homes (or reached only through a
+  symlink) without `git worktree repair` is not found, so its ghost can be towed.
+  The tow moves only the registration; the folder is untouched, and releasing the
+  ghost and running `git worktree repair` reconnects it.
+- **Copies of live worktrees are found only in agent homes.** A copy of a worktree
+  folder elsewhere under the scan folders shares the original's registration; towing
+  the original cuts the copy off from git (its files are untouched).
+- **An unreadable folder anywhere under the scan folders stops every ghost from
+  being towed**, since a moved worktree could be inside it. Ghosts then stay review.
+- **Ghost towing depends on git's wording.** If a git version changes the
+  `git worktree prune -v` message, ghosts go to review instead of tow.
+- **The moved-worktree search can be slow.** It walks the scan folders with no depth
+  limit, crosses mount points, and is repeated right before each ghost is towed. A
+  scan of a large home folder with many ghosts pays for one walk per ghost at tow.
 - Remote branches and pull requests are not cleaned up.
 - Branches are not covered by claims.
-- Scratch files are not checked for `.niceday-keep` or running processes; only their
-  own age and claims.
+- A shell whose working directory is a scratch file's folder keeps that file, even
+  the shell running niceday.
 - Fleet: one server process with JSON state; one shared admin token (no SSO or
   read-only users); node tokens never expire; no mutual TLS or certificate renewal;
   no rate limiting; two `token` commands run at the same moment can lose a change.

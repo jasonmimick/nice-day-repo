@@ -8,9 +8,10 @@ import (
 	"strings"
 )
 
-// git runs without optional locks (so scanning does not touch the index) and with
-// fsmonitor and hooks disabled (so a repo's config cannot start programs through them).
-func git(dir string, args ...string) (string, error) {
+// gitCmd builds a git command that runs without optional locks (so scanning does not
+// touch the index) and with fsmonitor and hooks disabled (so a repo's config cannot
+// start programs through them).
+func gitCmd(dir string, args ...string) *exec.Cmd {
 	full := append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false",
 		"-c", "core.hooksPath=/dev/null", "-C", dir}, args...)
 	cmd := exec.Command("git", full...)
@@ -20,7 +21,15 @@ func git(dir string, args ...string) (string, error) {
 			cmd.Env = append(cmd.Env, e)
 		}
 	}
-	cmd.Env = append(cmd.Env, "LC_ALL=C")
+	// Output is parsed (git worktree prune -v, porcelain), so it must not be
+	// translated: LC_ALL=C wins over LANG and LC_*, and LANGUAGE is cleared too.
+	cmd.Env = append(cmd.Env, "LC_ALL=C", "LANGUAGE=")
+	return cmd
+}
+
+// git runs a git command and returns its standard output.
+func git(dir string, args ...string) (string, error) {
+	cmd := gitCmd(dir, args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -28,6 +37,19 @@ func git(dir string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return string(out), nil
+}
+
+// gitReport runs a git command and returns its standard output and standard error
+// together, for commands (such as git worktree prune -v) that write their report to
+// standard error in some git versions and could move it.
+func gitReport(dir string, args ...string) (string, error) {
+	cmd := gitCmd(dir, args...)
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(out.String()))
+	}
+	return out.String(), nil
 }
 
 type worktree struct {
@@ -99,4 +121,44 @@ func onSomeBranch(repo, sha string) bool {
 	}
 	s, err := git(repo, "for-each-ref", "--count=1", "--contains", sha, "refs/heads", "refs/remotes")
 	return err == nil && strings.TrimSpace(s) != ""
+}
+
+// hiddenChanges counts index entries in a worktree that git is told not to check for
+// changes: assume-unchanged (a lowercase tag in git ls-files -v) or skip-worktree
+// ("S", or "s" with both). git status does not report edits to these files.
+func hiddenChanges(dir string) (int, string, error) {
+	out, err := git(dir, "ls-files", "-v", "-z")
+	if err != nil {
+		return 0, "", err
+	}
+	n, first := 0, ""
+	for _, rec := range strings.Split(out, "\x00") {
+		if len(rec) < 2 {
+			continue
+		}
+		if c := rec[0]; c == 'S' || (c >= 'a' && c <= 'z') {
+			if n == 0 {
+				first = strings.TrimPrefix(rec[1:], " ")
+			}
+			n++
+		}
+	}
+	return n, first, nil
+}
+
+// prunable reports whether git itself would prune the registration admin
+// (.git/worktrees/<name>) because its gitdir file points to a missing location, as
+// shown by git worktree prune --dry-run -v. Nothing is pruned.
+func prunable(repo, admin string) (bool, error) {
+	out, err := gitReport(repo, "worktree", "prune", "--dry-run", "-v")
+	if err != nil {
+		return false, err
+	}
+	want := "Removing worktrees/" + filepath.Base(admin) + ": gitdir file points to non-existent location"
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == want {
+			return true, nil
+		}
+	}
+	return false, nil
 }
