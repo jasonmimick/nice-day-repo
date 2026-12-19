@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // forceTow hands an item to Tow as if the scan had said tow, and fails the test if it
@@ -303,5 +305,106 @@ func TestGhostMovedRelativeGitdirMustNotTow(t *testing.T) {
 	f.age()
 	if it := f.expect("ghost", p, "review"); !strings.Contains(it.Reason, moved) {
 		t.Fatal(it.Reason)
+	}
+}
+
+// fakeGit puts a git wrapper first on PATH. For git worktree prune it prints a
+// translated report unless the locale is forced to C, or prints nothing when
+// NICEDAY_TEST_PRUNE_SILENT is set; everything else goes to the real git.
+func fakeGit(t *testing.T) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "git"), `#!/bin/sh
+case " $* " in *" worktree prune "*)
+	if [ -n "$NICEDAY_TEST_PRUNE_SILENT" ]; then exit 0; fi
+	if [ "$LC_ALL" != C ] || [ -n "$LANGUAGE" ]; then
+		echo "Entferne worktrees/x: gitdir-Datei zeigt auf nicht existierenden Ort" >&2
+		exit 0
+	fi;;
+esac
+exec "`+real+`" "$@"
+`)
+	os.Chmod(filepath.Join(bin, "git"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// Ghost towing parses git's English report, so a translated git must not change it.
+func TestGhostLocalizedGit(t *testing.T) {
+	f := setupRepo(t)
+	p := f.worktree("gone")
+	os.RemoveAll(p)
+	f.age()
+	fakeGit(t)
+	t.Setenv("LANG", "de_DE.UTF-8")
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LC_MESSAGES", "de_DE.UTF-8")
+	t.Setenv("LANGUAGE", "de")
+	f.expect("ghost", p, "tow")
+}
+
+// If git does not confirm the registration is stale, the ghost is not towed.
+func TestGhostGitDisagreesMustNotTow(t *testing.T) {
+	f := setupRepo(t)
+	p := f.worktree("gone")
+	os.RemoveAll(p)
+	f.age()
+	fakeGit(t)
+	t.Setenv("NICEDAY_TEST_PRUNE_SILENT", "1")
+	it := f.expect("ghost", p, "review")
+	if !strings.Contains(it.Reason, "git does not report") {
+		t.Fatal(it.Reason)
+	}
+	f.forceTow(it, it.Admin)
+}
+
+// A .git that is a FIFO, or a symlink to a device, must not hang or exhaust the
+// search for moved worktrees; it names no registration.
+func TestGhostSearchSkipsSpecialGitfiles(t *testing.T) {
+	f := setupRepo(t)
+	p := f.worktree("gone")
+	os.RemoveAll(p)
+	fifo := filepath.Join(f.root, "src", "fifo")
+	dev := filepath.Join(f.root, "src", "dev")
+	os.MkdirAll(fifo, 0o755)
+	os.MkdirAll(dev, 0o755)
+	if err := syscall.Mkfifo(filepath.Join(fifo, ".git"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/zero", filepath.Join(dev, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	f.age()
+	done := make(chan []Item, 1)
+	go func() { done <- f.scanner().Scan(f.cfg.Roots) }()
+	select {
+	case items := <-done:
+		for _, it := range items {
+			if it.Kind == "ghost" && it.Path == p && it.Verdict != "tow" {
+				t.Fatalf("%+v", it)
+			}
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("the search for moved worktrees hung on a special .git file")
+	}
+}
+
+// The repo lies inside the scan root, so one walk of the root covers both.
+func TestGhostSearchWalksNestedFoldersOnce(t *testing.T) {
+	f := setupRepo(t)
+	p := f.worktree("gone")
+	os.RemoveAll(p)
+	f.age()
+	s := f.scanner()
+	s.Scan(f.cfg.Roots)
+	if _, ok := s.gitfiles[canon(f.cfg.Roots[0])]; !ok || len(s.gitfiles) != 1 {
+		var keys []string
+		for k := range s.gitfiles {
+			keys = append(keys, k)
+		}
+		t.Fatalf("walked %v", keys)
 	}
 }

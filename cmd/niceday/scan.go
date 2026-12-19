@@ -1,8 +1,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -521,17 +521,28 @@ func (s *Scanner) movedCopy(repo, admin string) (string, error) {
 		dirs = append(dirs, s.cfg.AgentHomes...)
 	}
 	key := canon(admin)
-	seen := map[string]bool{}
+	var resolved []string
 	for _, d := range dirs {
 		d, err := filepath.Abs(d)
 		if err != nil {
 			return "", err
 		}
-		d = canon(d)
-		if seen[d] {
+		resolved = append(resolved, canon(d))
+	}
+	for i, d := range resolved {
+		// A folder inside another searched folder (the repo inside a scan root) is
+		// already covered by that walk: both paths are resolved, so the outer walk
+		// reaches it without following a symlink.
+		covered := false
+		for j, o := range resolved {
+			if j != i && within(d, o) && (d != o || j < i) {
+				covered = true
+				break
+			}
+		}
+		if covered {
 			continue
 		}
-		seen[d] = true
 		ix := s.gitfilesUnder(d)
 		if ix.err != nil {
 			return "", ix.err
@@ -580,13 +591,16 @@ func (s *Scanner) gitfilesUnder(root string) *gitfileIndex {
 		if d.IsDir() {
 			return filepath.SkipDir
 		}
-		b, err := os.ReadFile(p)
+		b, err := readGitfile(p)
 		switch {
-		case errors.Is(err, syscall.EISDIR), os.IsNotExist(err):
-			// A symlink to a git folder, or a dangling one: names no registration.
+		case os.IsNotExist(err):
+			// A dangling symlink: names no registration.
 			return nil
 		case err != nil:
 			fail(err)
+			return nil
+		case b == nil:
+			// A symlink to a git folder, a FIFO or a device: names no registration.
 			return nil
 		}
 		gd, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
@@ -608,6 +622,32 @@ func (s *Scanner) gitfilesUnder(root string) *gitfileIndex {
 		return nil
 	})
 	return ix
+}
+
+// maxGitfile is far larger than any real .git file ("gitdir: <path>").
+const maxGitfile = 64 << 10
+
+// readGitfile reads a .git file, following a symlink. It returns nil, nil for anything
+// that is not a regular file once resolved (a git folder, a FIFO, a device), so the
+// walk never blocks on a FIFO or reads /dev/zero forever.
+func readGitfile(p string) ([]byte, error) {
+	i, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !i.Mode().IsRegular() {
+		return nil, nil
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxGitfile))
+	if b == nil {
+		b = []byte{}
+	}
+	return b, err
 }
 
 func (s *Scanner) checkTemp(p string) Item {

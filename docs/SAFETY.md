@@ -48,7 +48,9 @@ Only linked worktrees are items. The main checkout is never one.
 10. Any file is marked `--assume-unchanged` or `--skip-worktree` (a lowercase tag or
     `S` in `git ls-files -v`): **review**, "has files git is told to ignore changes
     in". `git status` does not look at those files, so their edits are invisible. A
-    marked file is enough; niceday does not try to tell whether it was edited.
+    marked file is enough; niceday does not try to tell whether it was edited. A
+    sparse checkout marks every file outside its cone skip-worktree, so a sparse
+    worktree is always review.
 11. `git status` shows any uncommitted change or untracked file: **review**.
 12. Its commit is not on any local or remote branch: **review**.
 13. It has ignored files that are not known build output (`node_modules`, `target`,
@@ -69,7 +71,9 @@ it is towed only if all of these hold; otherwise **review**:
 4. No folder points to the registration from elsewhere (a worktree moved by hand
    without `git worktree repair`). niceday walks the scan folders, the repo and, with
    `--agents`, the agent homes, with no depth limit and without following symlinks,
-   and reads every `.git` file. A `.git` file that points to this registration, or
+   and reads every `.git` file (a folder inside another searched folder is walked
+   once; a `.git` that is not a regular file, such as a FIFO or a symlink to a
+   device, names nothing and is skipped). A `.git` file that points to this registration, or
    that names a missing `.../worktrees/<name>` folder with the same name (a moved
    worktree with a relative gitdir), means review. If any folder or `.git` file in
    that walk can't be read, the search is incomplete and the verdict is review.
@@ -208,8 +212,9 @@ can't be written, the action still happens and niceday prints a warning on stder
 ## Other protections
 
 - git runs with optional locks off (so a scan doesn't touch the index), hooks and
-  fsmonitor off (so a repo's config can't start programs), and inherited `GIT_*`
-  variables removed.
+  fsmonitor off (so a repo's config can't start programs), inherited `GIT_*`
+  variables removed, and `LC_ALL=C` with `LANGUAGE` cleared, so a translated git
+  can't change the output niceday parses.
 - Policy values are clamped to safe ranges whatever their source, including the local
   config file.
 
@@ -231,6 +236,9 @@ can't be written, the action still happens and niceday prints a warning on stder
   being towed**, since a moved worktree could be inside it. Ghosts then stay review.
 - **Ghost towing depends on git's wording.** If a git version changes the
   `git worktree prune -v` message, ghosts go to review instead of tow.
+- **The moved-worktree search can be slow.** It walks the scan folders with no depth
+  limit, crosses mount points, and is repeated right before each ghost is towed. A
+  scan of a large home folder with many ghosts pays for one walk per ghost at tow.
 - Remote branches and pull requests are not cleaned up.
 - Branches are not covered by claims.
 - A shell whose working directory is a scratch file's folder keeps that file, even

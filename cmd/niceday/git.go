@@ -21,7 +21,9 @@ func gitCmd(dir string, args ...string) *exec.Cmd {
 			cmd.Env = append(cmd.Env, e)
 		}
 	}
-	cmd.Env = append(cmd.Env, "LC_ALL=C")
+	// Output is parsed (git worktree prune -v, porcelain), so it must not be
+	// translated: LC_ALL=C wins over LANG and LC_*, and LANGUAGE is cleared too.
+	cmd.Env = append(cmd.Env, "LC_ALL=C", "LANGUAGE=")
 	return cmd
 }
 
@@ -37,16 +39,17 @@ func git(dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// gitStderr runs a git command and returns its standard error, where some commands
-// (such as git worktree prune -v) write their report.
-func gitStderr(dir string, args ...string) (string, error) {
+// gitReport runs a git command and returns its standard output and standard error
+// together, for commands (such as git worktree prune -v) that write their report to
+// standard error in some git versions and could move it.
+func gitReport(dir string, args ...string) (string, error) {
 	cmd := gitCmd(dir, args...)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(out.String()))
 	}
-	return stderr.String(), nil
+	return out.String(), nil
 }
 
 type worktree struct {
@@ -147,7 +150,7 @@ func hiddenChanges(dir string) (int, string, error) {
 // (.git/worktrees/<name>) because its gitdir file points to a missing location, as
 // shown by git worktree prune --dry-run -v. Nothing is pruned.
 func prunable(repo, admin string) (bool, error) {
-	out, err := gitStderr(repo, "worktree", "prune", "--dry-run", "-v")
+	out, err := gitReport(repo, "worktree", "prune", "--dry-run", "-v")
 	if err != nil {
 		return false, err
 	}
