@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -81,16 +83,37 @@ func readClaim(file string) (Claim, error) {
 	return c, json.Unmarshal(b, &c)
 }
 
+// lockClaims serialises writers and pruning, so pruning can never remove a claim that
+// was renewed between reading it and deleting it. Readers do not lock: they see a file
+// either before or after a rename, and a pruned file was already expired.
+func lockClaims(dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
 // writeClaim replaces the claim file atomically: a reader sees the old or new claim,
-// never half of one.
+// never half of one. It then prunes expired records.
 func writeClaim(c Claim) error {
 	dir, err := claimsDir()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	unlock, err := lockClaims(dir)
+	if err != nil {
 		return err
 	}
+	defer unlock()
+	defer pruneLocked(dir, time.Now())
 	b, _ := json.MarshalIndent(c, "", "  ")
 	tmp, err := os.CreateTemp(dir, ".claim-*")
 	if err != nil {
@@ -144,62 +167,150 @@ func markDone(path, by string, now time.Time) (Claim, error) {
 }
 
 // loadClaims reads every claim, including expired ones. A missing folder means none.
+// Any other error means the claims are unknown, and the caller must not tow: an
+// unreadable claim may be the one that protects an item.
 func loadClaims() ([]Claim, error) {
 	dir, err := claimsDir()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot find the claims folder: %w", err)
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	ds, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot read claims: %w", err)
 	}
 	var out []Claim
-	for _, f := range files {
-		// A file that cannot be read is skipped: claims only ever protect more.
-		if c, err := readClaim(f); err == nil && c.Path != "" {
-			out = append(out, c)
+	for _, d := range ds {
+		if !strings.HasSuffix(d.Name(), ".json") {
+			continue
 		}
+		c, err := readClaim(filepath.Join(dir, d.Name()))
+		if os.IsNotExist(err) {
+			continue // pruned while listing; it had expired
+		}
+		if err == nil && c.Path == "" {
+			err = errors.New("no path")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot read claim %s: %w", filepath.Join(dir, d.Name()), err)
+		}
+		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
 }
 
-// activeClaims returns the claims that have not expired.
-func activeClaims(now time.Time) []Claim {
-	all, _ := loadClaims()
+// activeClaims returns the claims that have not expired. On error the claims are
+// unknown; the scanner then tows nothing.
+func activeClaims(now time.Time) ([]Claim, error) {
+	all, err := loadClaims()
+	if err != nil {
+		return nil, err
+	}
 	var out []Claim
 	for _, c := range all {
 		if c.status(now) != "expired" {
 			out = append(out, c)
 		}
 	}
-	return out
+	return out, nil
+}
+
+// pruneLocked removes expired records and temp files left by an interrupted write.
+// The caller holds the claims lock, so no writer is active.
+func pruneLocked(dir string, now time.Time) {
+	ds, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, d := range ds {
+		p := filepath.Join(dir, d.Name())
+		switch {
+		case strings.HasPrefix(d.Name(), ".claim-"):
+			os.Remove(p)
+		case strings.HasSuffix(d.Name(), ".json"):
+			// Unreadable files are left alone: they must stay visible as errors.
+			if c, err := readClaim(p); err == nil && c.Path != "" && c.status(now) == "expired" {
+				os.Remove(p)
+			}
+		}
+	}
+}
+
+// pruneClaims removes expired claim and done records.
+func pruneClaims(now time.Time) error {
+	dir, err := claimsDir()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil
+	}
+	unlock, err := lockClaims(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	pruneLocked(dir, now)
+	return nil
+}
+
+// foldCase makes claim matching ignore case, as the default macOS filesystem does,
+// so a claim spelled with other capitals still protects the item.
+var foldCase = runtime.GOOS == "darwin"
+
+// claimCovers reports whether child is parent or inside it, for protecting matches.
+func claimCovers(child, parent string) bool {
+	if foldCase {
+		child, parent = strings.ToLower(child), strings.ToLower(parent)
+	}
+	return within(child, parent)
 }
 
 // claimed reports a live claim that covers path: on path or a folder above it, or
 // on something inside it (towing the folder would move the claimed part too).
 func (s *Scanner) claimed(path string) (Claim, bool) {
-	for _, c := range s.claims {
-		if c.State == "claimed" && (within(path, c.Path) || within(c.Path, path)) {
-			return c, true
+	for _, p := range claimForms(path) {
+		for _, c := range s.claims {
+			if c.State == "claimed" && (claimCovers(p, c.Path) || claimCovers(c.Path, p)) {
+				return c, true
+			}
 		}
 	}
 	return Claim{}, false
 }
 
-// done reports whether the owner marked path, or a folder above it, as finished.
-func (s *Scanner) done(path string) bool {
+// claimForms is path as given and resolved; claims are stored resolved, while git
+// may report a worktree through a symlink.
+func claimForms(path string) []string {
+	if r, err := resolvePath(path); err == nil && r != path {
+		return []string{path, r}
+	}
+	return []string{path}
+}
+
+// done reports whether the owner marked path, or a folder above it, as finished
+// after the item was last used. Use after the done time means someone went back to
+// work, so the record no longer applies.
+func (s *Scanner) done(path string, last time.Time) bool {
+	r, err := resolvePath(path)
+	if err != nil {
+		return false
+	}
 	for _, c := range s.claims {
-		if c.State == "done" && within(path, c.Path) {
+		if c.State == "done" && within(r, c.Path) && !last.After(c.Updated) {
 			return true
 		}
 	}
 	return false
 }
 
-// idleHours is the idle time for path: h, or 1 hour if its owner marked it done.
-func (s *Scanner) idleHours(path string, h int) int {
-	if s.done(path) {
+// idleHours is the idle time for an item: h, or 1 hour if its owner marked it done
+// and it has not been used since. It only ever lowers the idle time.
+func (s *Scanner) idleHours(it *Item, h int) int {
+	if s.claimsErr == nil && s.done(it.Path, it.Last) {
 		return min(h, doneIdleHours)
 	}
 	return h
@@ -235,6 +346,9 @@ func claimsCommand(cmd string, pos []string, by string, ttl time.Duration, asJSO
 			fmt.Printf("done %s; it can be towed after 1 hour idle if it is clean\n", c.Path)
 		}
 		return nil
+	}
+	if err := pruneClaims(now); err != nil {
+		return err
 	}
 	cs, err := loadClaims()
 	if err != nil {

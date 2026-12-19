@@ -44,7 +44,11 @@ As built:
 - A claim covers the path and everything under it. A live claim on something inside
   an item also keeps the item, since towing would move the claimed part.
 - The TTL is at most 30 days; use a `.niceday-keep` file to keep something for good.
-  A `done` record lapses after 7 days. Expired records are ignored, not deleted.
+  A `done` record lapses after 7 days. Expired records are deleted when a claim is
+  written or the claims are listed, under a lock that writers also take.
+- A `done` record is ignored once the item is used after it, since someone went back
+  to work.
+- If the claims cannot be read (an unreadable folder or file), nothing is towed.
 - The check before each tow reads the claims again, so a claim made after the scan
   still stops the tow.
 - Claims apply to worktrees, ghosts, temp folders and scratch files. Branches are not

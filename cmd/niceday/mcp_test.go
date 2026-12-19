@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -204,4 +206,137 @@ func TestMCPRejectsGarbage(t *testing.T) {
 	}
 	// The server keeps going after a bad line.
 	c.request("ping", nil)
+}
+
+// rawLine sends one line as is and returns the decoded reply.
+func (c *mcpClient) rawLine(line string) map[string]any {
+	c.t.Helper()
+	if _, err := c.in.Write([]byte(line + "\n")); err != nil {
+		c.t.Fatal(err)
+	}
+	b, err := c.out.ReadBytes('\n')
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var r map[string]any
+	if err := json.Unmarshal(b, &r); err != nil {
+		c.t.Fatalf("not JSON-RPC: %q", b)
+	}
+	return r
+}
+
+func code(r map[string]any) float64 {
+	e, _ := r["error"].(map[string]any)
+	n, _ := e["code"].(float64)
+	return n
+}
+
+func TestMCPProtocolErrors(t *testing.T) {
+	f := setupRepo(t)
+	f.cfg.Roots = []string{f.root}
+	c := startMCP(t, f.cfg)
+
+	// Ids come back exactly as sent, strings included.
+	if r := c.rawLine(`{"jsonrpc":"2.0","id":"abc-1","method":"ping"}`); r["id"] != "abc-1" || r["error"] != nil {
+		t.Fatalf("string id: %v", r)
+	}
+	if r := c.rawLine(`{"jsonrpc":"2.0","id":0,"method":"ping"}`); r["id"] != float64(0) {
+		t.Fatalf("zero id: %v", r)
+	}
+	// An unknown version gets the newest one; the shape is what clients expect.
+	init := c.rawLine(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}`)["result"].(map[string]any)
+	if init["protocolVersion"] != mcpVersions[0] || init["serverInfo"].(map[string]any)["name"] != "niceday" {
+		t.Fatalf("initialize: %v", init)
+	}
+	// Notifications and responses get no reply: the next line answers the ping.
+	c.in.Write([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n"))
+	c.in.Write([]byte(`{"jsonrpc":"2.0","method":"no/such/notification"}` + "\n"))
+	c.in.Write([]byte(`{"jsonrpc":"2.0","id":99,"result":{}}` + "\n"))
+	if r := c.rawLine(`{"jsonrpc":"2.0","id":7,"method":"ping"}`); r["id"] != float64(7) {
+		t.Fatalf("a notification or response was answered: %v", r)
+	}
+	for _, tc := range []struct {
+		line string
+		want float64
+	}{
+		{`{"jsonrpc":"2.0","id":2,"method":"no/such/method"}`, -32601},
+		{`{"jsonrpc":"2.0","id":3,"method":"tools/call"}`, -32602},
+		{`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"crush","arguments":{}}}`, -32602},
+		{`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":"x"}`, -32602},
+		{`{"jsonrpc":"2.0","id":6,"method":"initialize","params":[1]}`, -32602},
+		{`{"jsonrpc":"1.0","id":8,"method":"ping"}`, -32600},
+		{`{"jsonrpc":"2.0","id":9}`, -32600},
+		{`{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}`, -32600},
+		{`[{"jsonrpc":"2.0","id":10,"method":"ping"}]`, -32600},
+		{`{"jsonrpc":"2.0","id":11,`, -32700},
+	} {
+		if r := c.rawLine(tc.line); code(r) != tc.want || r["result"] != nil {
+			t.Errorf("%s: got %v, want code %v", tc.line, r, tc.want)
+		}
+	}
+	// Bad tool arguments are a tool error the model can read, not a protocol error.
+	_, isErr, text := c.tool("claim", map[string]any{"path": f.root, "by": "a", "bogus": 1})
+	if !isErr || !strings.Contains(text, "invalid arguments") {
+		t.Fatalf("bad arguments: %s", text)
+	}
+}
+
+func TestMCPConfinement(t *testing.T) {
+	f := setupRepo(t)
+	p := f.worktree("a")
+	f.age()
+	it := f.expect("worktree", p, "tow")
+
+	// The server's folder is <root>/w: a string prefix of <root>/wt, but not its parent.
+	folder := filepath.Join(f.root, "w")
+	outside := filepath.Join(f.root, "outside")
+	os.MkdirAll(folder, 0o755)
+	os.MkdirAll(outside, 0o755)
+	if err := os.Symlink(outside, filepath.Join(folder, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.cfg
+	cfg.Roots = []string{folder}
+	c := startMCP(t, cfg)
+
+	refused := func(tool string, args map[string]any) {
+		t.Helper()
+		if _, isErr, text := c.tool(tool, args); !isErr || strings.Contains(text, `"towed": true`) {
+			t.Fatalf("%s %v was not refused: %s", tool, args, text)
+		}
+	}
+	for _, path := range []string{
+		p,                                      // prefix bug: /r/w vs /r/wt/a
+		filepath.Join(folder, "..", "wt", "a"), // .. out of the folder
+		filepath.Join(folder, "escape"),        // symlink out of the folder
+		filepath.Join(folder, "escape", "new"), // through a symlink to a path not made yet
+		"wt/a",                                 // relative
+	} {
+		refused("tow", map[string]any{"paths": []string{path}})
+		refused("claim", map[string]any{"path": path, "by": "agent"})
+		refused("done", map[string]any{"path": path})
+		refused("scan", map[string]any{"folders": []string{path}})
+	}
+	refused("tow", map[string]any{"branches": []map[string]string{{"repo": f.repo, "branch": "agent/a"}}})
+	if !exists(p) {
+		t.Fatal("moved an item outside the folders")
+	}
+	if cs, _ := loadClaims(); len(cs) != 0 {
+		t.Fatalf("recorded claims outside the folders: %+v", cs)
+	}
+
+	// An entry the CLI towed from outside the folders is not listed and not released.
+	lot := Lot{f.cfg.Lot}
+	os.MkdirAll(lot.dir, 0o700)
+	e, err := lot.Tow(f.scanner(), it)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, _, _ := c.tool("lot", map[string]any{}); len(l["entries"].([]any)) != 0 {
+		t.Fatalf("listed an entry from outside the folders: %v", l)
+	}
+	refused("release", map[string]any{"id": e.ID})
+	if exists(p) {
+		t.Fatal("released an entry from outside the folders")
+	}
 }

@@ -30,6 +30,8 @@ type rpcMsg struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   json.RawMessage `json:"error,omitempty"`
 }
 
 type rpcError struct {
@@ -87,16 +89,27 @@ func (m *mcpServer) serve(in io.Reader, out io.Writer) error {
 
 // handle returns the reply to one message, or nil for notifications and responses.
 func (m *mcpServer) handle(line []byte) *rpcReply {
+	null := json.RawMessage("null")
+	if !json.Valid(line) {
+		return &rpcReply{JSONRPC: "2.0", ID: null, Error: &rpcError{-32700, "parse error"}}
+	}
 	var msg rpcMsg
 	if err := json.Unmarshal(line, &msg); err != nil {
-		return &rpcReply{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error: " + err.Error()}}
+		// Valid JSON that is not an object, such as a batch array.
+		return &rpcReply{JSONRPC: "2.0", ID: null, Error: &rpcError{-32600, "invalid request: " + err.Error()}}
 	}
 	if len(msg.ID) == 0 || string(msg.ID) == "null" {
 		// Notifications (initialized, cancelled, ...) need no answer.
 		return nil
 	}
+	if c := msg.ID[0]; c != '"' && c != '-' && (c < '0' || c > '9') {
+		return &rpcReply{JSONRPC: "2.0", ID: null, Error: &rpcError{-32600, "invalid request: id must be a string or a number"}}
+	}
 	if msg.Method == "" {
-		return nil // a response to a request we never send
+		if len(msg.Result) > 0 || len(msg.Error) > 0 {
+			return nil // a response to a request we never send
+		}
+		return &rpcReply{JSONRPC: "2.0", ID: msg.ID, Error: &rpcError{-32600, "invalid request: no method"}}
 	}
 	reply := &rpcReply{JSONRPC: "2.0", ID: msg.ID}
 	if msg.JSONRPC != "2.0" {
@@ -280,18 +293,43 @@ func (m *mcpServer) inside(p string) (string, error) {
 	return "", fmt.Errorf("%s is outside the folders this server was started with (%s)", p, strings.Join(m.folders, ", "))
 }
 
-// covered reports whether an item lies within the server's folders.
+// covered reports whether an item lies within the server's folders: every path a tow
+// or release touches, both as recorded and with symlinks resolved.
 func (m *mcpServer) covered(it Item) bool {
-	p := it.Path
-	if it.Kind == "branch" {
-		p = it.Repo
-	}
-	for _, f := range m.folders {
-		if within(p, f) {
-			return true
+	var paths []string
+	switch it.Kind {
+	case "temp":
+		paths = []string{it.Path}
+	case "branch":
+		paths = []string{it.Repo}
+	default: // worktree, ghost, junk
+		paths = []string{it.Path, it.Repo}
+		if it.Admin != "" {
+			paths = append(paths, it.Admin)
 		}
 	}
-	return false
+	for _, p := range paths {
+		if p == "" || !m.within(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *mcpServer) within(p string) bool {
+	r, err := resolvePath(p)
+	if err != nil {
+		return false
+	}
+	in := func(x string) bool {
+		for _, f := range m.folders {
+			if within(x, f) {
+				return true
+			}
+		}
+		return false
+	}
+	return in(p) && in(r)
 }
 
 // scanItems scans roots and drops items outside the server's folders, such as temp
