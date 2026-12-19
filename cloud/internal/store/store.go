@@ -5,14 +5,22 @@
 // builder D implements identity tables on top of them in internal/identity.
 //
 // Tenant isolation (T1):
-//   - InTenant opens a transaction, runs SET LOCAL app.org_id = <org from ctx>,
-//     and passes a Tx to fn. Every query inside still names org_id explicitly;
+//   - InTenant opens a transaction, runs
+//     SELECT set_config('app.org_id', $1, true) with the org from ctx (SET LOCAL
+//     cannot take a bind parameter; never build that SQL by string), and passes a
+//     Tx to fn. Every query inside still names org_id explicitly;
 //     RLS is the second wall, not the first.
 //   - There is no way to get a Tx without a tenant except System, which is for
 //     the worker iterating orgs and for the SECURITY DEFINER auth lookups.
 //     Every System call names a reason that is logged.
-//   - The app connects as a login role in niceday_app, never the owner and never
-//     a member of niceday_retention.
+//   - api and ingest connect as a login in niceday_app; the worker as a login in
+//     niceday_app and niceday_worker. None is the owner or a member of
+//     niceday_retention (the retention job has its own login). A superuser login
+//     bypasses RLS, so the app refuses to start as one (check rolsuper and
+//     rolbypassrls at startup).
+//   - `cloud migrate up` also creates monthly partitions for this month and the
+//     next two; the worker keeps two months ahead. A row that lands in a DEFAULT
+//     partition blocks creating that month's partition later.
 //
 // pgx (D-11) is used inside this package only; the interfaces expose no pgx types.
 package store

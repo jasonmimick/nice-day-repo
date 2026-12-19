@@ -6,7 +6,8 @@
 // Every handler:
 //  1. gets the identity.Principal from the request context (set by D's middleware),
 //  2. checks that the {org} path value equals the principal's org slug, else 404,
-//  3. calls principal.Can(permission, fleet) before touching data,
+//  3. calls principal.Can(permission, fleet) before touching data; list endpoints
+//     for a user with only fleet bindings (role member) return just those fleets,
 //  4. runs all queries through store.DB.InTenant,
 //  5. writes an audit.Event for every change, in the same transaction.
 //

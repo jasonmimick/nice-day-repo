@@ -96,6 +96,15 @@ niceday node --server https://ingest.us.niceday.cloud --name build-07 --allow-to
 | `GET /v1/nodes` | API key scoped to one fleet, role viewer+ | Latest report per node, same JSON shape | yes, different credential |
 | `GET /healthz` | none | `ok` | yes |
 
+Compatibility details the ingest handlers must honor (checked against
+`cmd/niceday/node.go` and `server.go`): the node sends `POST /v1/report` with no
+`Content-Type`; `items` is `null` when there is nothing to tow or review; the node
+treats any 2xx as success and ignores error bodies; it decodes `/v1/policy` over its
+local policy, so all six keys must always be present; it resends unacknowledged
+actions with the next report, so actions are deduplicated by (node, lot id, action,
+action time); the body's `node` defaults to the host name, so the enrollment command
+always passes `--name`.
+
 The tenant is found from the token, not the URL: the 16-hex-char token id is unique
 per cell and points to `(org, fleet, node)`. The OSS token format is reused as is,
 so OSS nodes need no change. An admin token (non-`ndt_`) is never accepted on the
@@ -137,6 +146,9 @@ SHA-256, compared in constant time; high-entropy secrets need no slow hash):
 | SCIM 2.0 | `/scim/v2/Users`, `/scim/v2/Groups`; deactivation removes membership and kills sessions within one request; group -> role mapping configured in console |
 | Sessions | HttpOnly, Secure, SameSite=Lax cookie; mutations require `Content-Type: application/json` (as the OSS server does) plus an `X-Niceday-CSRF` header echoing a per-session value |
 | Machine access | API keys (`ndk_`), role-bound, optional fleet scope, expiry required |
+| One org per session | A session belongs to one org. Switching org starts a login for the target org (`POST /auth/login {email, org}`) and meets that org's rules (enforced SSO); it never reuses a session from another org |
+| Shared users | `users` is global within a cell and login is by email, so no org can change a user's email (the app role can update only `name`). An IdP or SCIM email change re-links that org's membership to `ensure_user(new email)` |
+| IdP trust | An org's OIDC/SAML connection logs users into that org only. JIT provisioning is limited to emails in the org's verified domains; other emails need an existing membership (invite) |
 
 ### RBAC
 
@@ -214,8 +226,17 @@ Database roles:
 | Role | Who | Can |
 |---|---|---|
 | owner (`niceday_owner` or the managed DB's admin) | `cloud migrate` only | DDL; owns tables and the `SECURITY DEFINER` lookup functions |
-| `niceday_app` | api, ingest, worker login roles | DML under RLS; INSERT/SELECT only on `audit_events`; EXECUTE on lookup functions |
-| `niceday_retention` | retention job's own login (never granted to the app login) | SELECT/DELETE on `audit_events` rows older than the org's retention |
+| `niceday_app` | api, ingest and worker logins | DML under RLS; INSERT/SELECT only on `audit_events`; only `name` on `users`; EXECUTE on the auth and billing lookups |
+| `niceday_worker` | worker login only (also in `niceday_app`) | EXECUTE on the cross-org worker functions: `live_org_ids`, `outbox_claim`, `outbox_done`, `ensure_month_partitions`, `drop_month_partitions_before` |
+| `niceday_retention` | retention job's own login (`cloud retention`, never granted to the app or worker login) | SELECT/DELETE on `audit_events` rows older than the org's retention; a trigger enforces the age on every delete |
+
+Login roles are created and their passwords set by `cloud migrate up` (running as
+the owner) from secrets named in `NICEDAY_API_DB_SECRET`, `NICEDAY_WORKER_DB_SECRET`
+and `NICEDAY_RETENTION_DB_SECRET`: logins `niceday_api_login`,
+`niceday_worker_login`, `niceday_retention_login`. Every process refuses to start if
+its login is a superuser or has `BYPASSRLS`, since either would turn RLS off. The
+tenant is set with `SELECT set_config('app.org_id', $1, true)`, not `SET LOCAL`,
+because `SET` takes no bind parameters.
 
 ## Deployment modes
 
@@ -265,8 +286,9 @@ because the node decides.
 | Immutability | Append-only table. App role has INSERT/SELECT only; a trigger rejects UPDATE/DELETE for every role except `niceday_retention` |
 | Tamper evidence | Per-org hash chain: `hash = SHA-256(prev_hash ‖ canonical JSON of event)`, where canonical JSON is `encoding/json` of a frozen struct (fixed field order, map keys sorted, times in UTC RFC 3339 with nanoseconds); after retention deletes old rows, verification starts at the oldest kept row's `prev_hash`; `GET .../audit/verify` recomputes a range; chain head included in every export manifest |
 | Ordering | Per-org `seq` from `audit_heads` row locked `FOR UPDATE` in the same transaction as the change it records |
-| Retention | Default 1 year (Team: 90 days); Enterprise 1-7 years; deletion only by the retention job role, only rows older than retention **and** already exported if a sink exists |
+| Retention | Default 1 year (Team: 90 days); Enterprise 1-7 years; deletion only by `cloud retention` under its own login, only rows older than retention (enforced by trigger) **and** already exported if a sink exists (enforced by the job) |
 | Export to object storage | Worker writes `org=<id>/date=YYYY-MM-DD/<first>-<last>.jsonl.gz` + `manifest.json` (count, first/last seq, chain head, SHA-256 of file) every 5 minutes or 10,000 events, to the customer's bucket: S3 (cross-account role with external ID), GCS (customer grants our service account), Azure Blob (customer-granted managed identity / federated credential). We also keep our own copy in an Object Lock (compliance mode) bucket |
+| Customer sink safety | S3 sinks use our role + a per-org external ID. GCS and Azure Blob have no external ID: one org could name a bucket that another org granted us, so a sink stays unverified until the customer writes the sink's `verify_token` to `<prefix>/niceday-verify.txt`; the worker checks it before each export and never writes that name. Webhook URLs must be `https`, and the worker resolves the host and refuses loopback, private, link-local (including `169.254.169.254`) and cloud metadata addresses at every delivery, not only at creation |
 | SIEM webhook | JSON lines POSTed in batches, `X-Niceday-Signature: t=<unix>,v1=<HMAC-SHA256(secret, t.body)>`, at-least-once with `id` for dedupe, exponential backoff for 24 h, then the sink is marked failing and an audit event is written. Splunk HEC and Datadog formats as presets |
 | Delivery | Transactional outbox: the audit row and an outbox row commit together; workers drain the outbox via the `Queue` interface |
 
@@ -286,7 +308,7 @@ because the node decides.
 
 | Area | Control |
 |---|---|
-| Tenant isolation | `org_id` in every query (T1) and RLS on every tenant table using `current_setting('app.org_id')`; the app sets it with `SET LOCAL` inside each transaction; unset = no rows. Cross-tenant lookups (token id -> tenant) only through narrow `SECURITY DEFINER` SQL functions (auth: `auth_node_token`, `auth_api_key`, `auth_scim_token`, `auth_session`, `sso_for_domain`, `org_id_for_slug`, `orgs_for_user`, `ensure_user`; billing: `org_for_billing_ref`; worker: `live_org_ids`, `outbox_claim`, `outbox_done`, `ensure_month_partitions`, `drop_month_partitions_before`). Each returns the minimum needed, and the caller then works inside one org's tenant transaction. Policies granted to a role also apply to its members, so the app login is never a member of `niceday_retention` |
+| Tenant isolation | `org_id` in every query (T1) and RLS on every tenant table using `current_setting('app.org_id')`; the app sets it with `set_config('app.org_id', $1, true)` inside each transaction; unset = no rows. Cross-tenant lookups (token id -> tenant) only through narrow `SECURITY DEFINER` SQL functions (auth: `auth_node_token`, `auth_api_key`, `auth_scim_token`, `auth_session`, `sso_for_domain`, `org_id_for_slug`, `orgs_for_user`, `ensure_user`; billing: `org_for_billing_ref`; worker: `live_org_ids`, `outbox_claim`, `outbox_done`, `ensure_month_partitions`, `drop_month_partitions_before`). Each returns the minimum needed, and the caller then works inside one org's tenant transaction. Worker functions are granted only to `niceday_worker`, never to the internet-facing api/ingest logins. Policies granted to a role also apply to its members, so no app login is a member of `niceday_retention` |
 | Tests | For every endpoint: a must-fail test with a credential from another org, a revoked credential, an expired credential, a lower role, and a node token used on an admin endpoint |
 | Encryption in transit | TLS 1.2+ at the load balancer, TLS to the DB (`sslmode=verify-full`) |
 | Encryption at rest | DB storage, backups, buckets, queues encrypted with a per-cell KMS key; secret columns envelope-encrypted with a KMS data key (`internal/cloud.KMS`) |

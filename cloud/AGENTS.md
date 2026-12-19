@@ -2,7 +2,7 @@
 
 Nice Day Cloud is the multi-tenant fleet server for `niceday` nodes. Go module
 `github.com/jasonmimick/nice-day-repo/cloud`, standard library first. One binary,
-`cmd/cloud`, runs as `api`, `ingest`, `worker` or `migrate`.
+`cmd/cloud`, runs as `api`, `ingest`, `worker`, `retention`, `migrate`, or `all` (compose only).
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing auth, tenancy,
 policy or audit. Check [docs/PLAN.md](docs/PLAN.md) for which files you own; do not
@@ -41,8 +41,9 @@ edit files owned by another builder or the frozen contracts.
   `internal/store/testdata/rls_check.sql`.** New migrations only; never edit an
   applied one. Name them `<YYYYMMDDHHMM>_<builder letter>_<what>.sql`.
 - **Cross-tenant lookups only through the `SECURITY DEFINER` functions** in
-  `0001_init.sql`. The app login role never owns tables and is never a member of
-  `niceday_retention`.
+  `0001_init.sql`. App logins never own tables, are never superuser or `BYPASSRLS`
+  (the binary refuses to start), and are never members of `niceday_retention`.
+  Only the worker login is in `niceday_worker`.
 - **Never log or return secrets.** Tokens, API keys, cookies, `Authorization`
   headers, OIDC client secrets, SAML assertions, webhook secrets and DB credentials go
   in `redact.Secret`. Error messages never echo them. Tokens are shown once, then only
@@ -64,7 +65,9 @@ edit files owned by another builder or the frozen contracts.
 
 ## Gotchas
 
-- `SET LOCAL app.org_id` only lasts for the transaction. Outside `InTenant`, queries
+- The tenant is set with `SELECT set_config('app.org_id', $1, true)`: `SET LOCAL`
+  takes no bind parameters, and string-building it is an injection. It only lasts
+  for the transaction. Outside `InTenant`, queries
   see no rows, which looks like "not found", not an error.
 - Postgres applies a policy granted `TO role` to every member of that role.
 - `FORCE ROW LEVEL SECURITY` is off on purpose (D-05): the lookup functions run as

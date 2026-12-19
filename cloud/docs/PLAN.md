@@ -48,12 +48,13 @@ Change only by a PR that touches nothing else, approved by every builder it affe
 
 | From | To | Interface | Notes |
 |---|---|---|---|
+| D | A | `/api/v1/orgs/{org}` PATCH is A's; `sso_enforced` is not in it and is set only through D's `PUT .../sso`. Route patterns must not overlap: Go's mux panics on a duplicate, which the wiring test catches | |
 | D | A | `identity.New(Config, store.DB, cloud.KMS, cloud.Secrets, audit.Appender) (*identity.Service, error)` with `Middleware() identity.Middleware` and `Routes(*http.ServeMux)` | D adds `internal/identity/service.go` (D-owned). A's `cmd/cloud` wires it: `svc.Routes(mux)`, then `api.Routes(mux, svc.Middleware())` |
 | A | D | `store.DB`, `audit.Appender`, and `store.Bootstrap(ctx, tx, store.OrgInput) error` (A adds by M1: inserts `orgs`, `org_policies` defaults, `audit_heads`) | D's `/setup` and signup call `Bootstrap` |
 | B | A, D | `cloud.Provider` from `internal/cloud/<name>.New(ctx) (cloud.Provider, error)` selected by `NICEDAY_CLOUD` | `local` first (M1) so A and D can test without a cloud |
 | A, D | C | `api/openapi.yaml` | C generates a typed client (`openapi-typescript`) and runs against a mock server until the real API lands |
-| A | B | Container contract: one image, `cloud <role>`, listens on `NICEDAY_ADDR` (default `:8080`), `GET /healthz`, config by env names only, `cloud migrate up` is idempotent | B's templates depend only on this |
-| B | all | `deploy/compose/compose.yaml`: app + Postgres 16 for local runs; `make db-check` target uses it | |
+| A | B | Container contract: one image, `cloud <role>` (`api`, `ingest`, `worker`, `retention`, `migrate up`, `all`), listens on `NICEDAY_ADDR` (default `:8080`), `GET /healthz`, env names listed in CLOUD.md "Container contract", `cloud migrate up` is idempotent and creates the three DB logins, processes refuse superuser or `BYPASSRLS` logins | B's templates depend only on this |
+| B | all | `deploy/compose/compose.yaml`: `cloud all` + Postgres 16 for local runs, app on a non-superuser login | `make db-check` only needs any Postgres 16 superuser URL |
 
 Until a dependency lands, each builder codes against the interface with an in-memory
 fake in its own `_test.go` files.

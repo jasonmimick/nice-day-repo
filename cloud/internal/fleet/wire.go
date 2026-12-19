@@ -10,6 +10,14 @@
 //   - Bodies over MaxReportBytes are 413; items beyond MaxItems are dropped.
 //   - Policy responses are policy.Policy and nothing else (invariant I1).
 //   - There is no endpoint that tells a node to act (invariant I2).
+//   - Accept requests exactly as the OSS node sends them: no Content-Type on
+//     POST /v1/report, "items": null when there is nothing to tow or review, and
+//     unknown item kinds from newer nodes. Any 2xx is success to a node.
+//   - A node keeps actions until a report is acknowledged and resends them, so a
+//     lost response means duplicates: dedupe by (node, lot id, action, action
+//     time) before writing node_actions and audit rows.
+//   - PUT /v1/policy clamps like the OSS: any mode other than "tow" is observe,
+//     so an off switch never fails validation.
 //
 // The types below mirror the OSS wire format. Field names must not change.
 package fleet

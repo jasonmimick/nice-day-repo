@@ -1,0 +1,7 @@
+# Lint config for api/openapi.yaml (make openapi-check).
+extends:
+  - recommended
+rules:
+  operation-summary: off
+  operation-operationId: off
+  tag-description: off

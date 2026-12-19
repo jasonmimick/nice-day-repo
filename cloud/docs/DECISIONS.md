@@ -35,6 +35,9 @@ entry that supersedes it; do not edit history.
 | D-23 | **Same artifacts for hosted SaaS and self-managed**: one image (`ghcr.io/jasonmimick/niceday-cloud`), deploy templates parameterized, `billing` provider `none` when self-managed | Separate SaaS-only code | One product; self-managed is the trust path for regulated buyers | Hosted-only features (Marketplace billing, multi-cell) are config, not forks |
 | D-24 | **TLS without a custom domain on the AWS quick-create**: CloudFront in front of the ALB using the `*.cloudfront.net` certificate | HTTP-only ALB; require a domain | Node tokens must never cross plain HTTP; a domain + ACM validation is the biggest install blocker | CloudFront adds a hop and cost; with a domain, the template uses ACM on the ALB and skips CloudFront |
 
+| D-25 | **Supersedes D-24's origin path: CloudFront reaches an internal ALB through a CloudFront VPC origin; WAF is regional on the ALB** | Public ALB as an HTTP custom origin; public ALB with a self-signed cert; CloudFront-scoped WAF | A public HTTP origin sends node tokens in clear text between CloudFront and the ALB; `*.elb.amazonaws.com` cannot get an ACM cert. CloudFront-scoped WAF exists only in us-east-1, but the stack may run anywhere | VPC origins need a recent CloudFront API (cfn-lint must know `AWS::CloudFront::VpcOrigin`); WAF rate rules must use the forwarded IP |
+| D-26 | **Separate DB login for the worker (`niceday_worker`) and for retention; api/ingest get only auth lookups** | One app login for every role | The worker functions read every org's outbox payloads and drop partitions; keeping them off the internet-facing logins limits what an injection can reach | Three logins to create and rotate; `cloud migrate` creates them from secrets |
+
 ## License (D-21)
 
 | Option | Effect | For | Against |

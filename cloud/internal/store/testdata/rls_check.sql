@@ -12,6 +12,9 @@ INSERT INTO node_tokens (id, org_id, fleet_id, node_id, sha256, created_by) VALU
 INSERT INTO audit_heads (org_id) VALUES (app_org());
 INSERT INTO audit_events (org_id, seq, actor_type, actor_id, actor_label, action, prev_hash, hash)
   VALUES (app_org(), 1, 'system', 's', 's', 'test', sha256('a'), sha256('b'));
+-- An event past the default 365-day retention, for check 6.
+INSERT INTO audit_events (org_id, seq, actor_type, actor_id, actor_label, action, prev_hash, hash, time)
+  VALUES (app_org(), 0, 'system', 's', 's', 'old', sha256('c'), sha256('a'), now() - interval '400 days');
 COMMIT;
 BEGIN; SET LOCAL app.org_id = '22222222-2222-2222-2222-222222222222';
 INSERT INTO orgs (id, slug, name, region) VALUES (app_org(), 'org-b', 'B', 'eu');
@@ -74,6 +77,31 @@ DO $$ DECLARE u uuid; BEGIN
   IF (SELECT count(*) FROM users) <> 0 THEN RAISE 'FAIL: user visible without membership'; END IF;
 END $$;
 
+-- 7b. An org may rename a member but never change a (shared) user's email.
+BEGIN; SET LOCAL app.org_id = '11111111-1111-1111-1111-111111111111';
+INSERT INTO memberships (org_id, user_id, role, source)
+  VALUES (app_org(), ensure_user('dev@example.test', ''), 'viewer', 'invite');
+UPDATE users SET name = 'Renamed';
+DO $$ BEGIN
+  UPDATE users SET email = 'attacker@example.test';
+  RAISE 'FAIL: app can change a user email';
+EXCEPTION WHEN insufficient_privilege THEN NULL;
+END $$;
+ROLLBACK;
+
+-- 7c. Unverified domains do not collide across orgs; verified ones are unique.
+BEGIN; SET LOCAL app.org_id = '22222222-2222-2222-2222-222222222222';
+INSERT INTO org_domains (org_id, domain, verify_token, verified_at) VALUES (app_org(), 'example.test', 't', now());
+COMMIT;
+BEGIN; SET LOCAL app.org_id = '11111111-1111-1111-1111-111111111111';
+INSERT INTO org_domains (org_id, domain, verify_token) VALUES (app_org(), 'example.test', 't');
+DO $$ BEGIN
+  UPDATE org_domains SET verified_at = now() WHERE domain = 'example.test';
+  RAISE 'FAIL: two orgs verified one domain';
+EXCEPTION WHEN unique_violation THEN NULL;
+END $$;
+ROLLBACK;
+
 -- 8. A soft-deleted fleet's node tokens stop authenticating.
 BEGIN; SET LOCAL app.org_id = '11111111-1111-1111-1111-111111111111';
 UPDATE fleets SET deleted_at = now() WHERE org_id = app_org();
@@ -82,7 +110,20 @@ DO $$ BEGIN
 END $$;
 ROLLBACK;
 
--- 9. Worker helpers work without a tenant; partitions get created.
+-- 9. Worker helpers: refused to the api/ingest role, work for the worker role
+-- without a tenant; partitions get created.
+DO $$ BEGIN
+  PERFORM outbox_claim(10, interval '1 minute');
+  RAISE 'FAIL: api role can claim the cross-org outbox';
+EXCEPTION WHEN insufficient_privilege THEN NULL;
+END $$;
+DO $$ BEGIN
+  PERFORM drop_month_partitions_before(DATE '2027-02-01');
+  RAISE 'FAIL: api role can drop partitions';
+EXCEPTION WHEN insufficient_privilege THEN NULL;
+END $$;
+RESET ROLE;
+SET ROLE nd_check_worker;
 DO $$ BEGIN
   IF (SELECT count(*) FROM live_org_ids()) <> 2 THEN RAISE 'FAIL: live_org_ids'; END IF;
   PERFORM ensure_month_partitions(DATE '2027-01-15');
@@ -100,17 +141,27 @@ DO $$ DECLARE n int; BEGIN
 END $$;
 RESET ROLE;
 
--- 6. The retention role cannot see or delete events younger than retention.
-SET ROLE niceday_retention;
+-- 6. Retention: a login that is a member of niceday_retention sees and deletes
+-- only expired events, even when it sets app.org_id to get the tenant policy.
+SET ROLE nd_check_ret;
 DO $$ BEGIN
-  IF (SELECT count(*) FROM audit_events) <> 0 THEN RAISE 'FAIL: retention sees fresh events'; END IF;
-  DELETE FROM audit_events;
+  IF (SELECT count(*) FROM audit_events) <> 1 THEN RAISE 'FAIL: retention should see only the expired event'; END IF;
 END $$;
+BEGIN; SET LOCAL app.org_id = '11111111-1111-1111-1111-111111111111';
+DO $$ BEGIN
+  DELETE FROM audit_events WHERE action = 'test';
+  RAISE 'FAIL: retention deleted a fresh event via the tenant policy';
+EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF;
+END $$;
+COMMIT;
+DELETE FROM audit_events WHERE action = 'old';
 RESET ROLE;
 SET ROLE nd_check_app;
 BEGIN; SET LOCAL app.org_id = '11111111-1111-1111-1111-111111111111';
 DO $$ BEGIN
-  IF (SELECT count(*) FROM audit_events) <> 1 THEN RAISE 'FAIL: retention deleted a fresh event'; END IF;
+  IF (SELECT count(*) FROM audit_events) <> 1 THEN RAISE 'FAIL: retention kept the wrong rows'; END IF;
+  IF EXISTS (SELECT 1 FROM audit_events WHERE action = 'old') THEN RAISE 'FAIL: expired event not deleted'; END IF;
 END $$;
 COMMIT;
 RESET ROLE;

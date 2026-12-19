@@ -14,7 +14,29 @@ in `internal/cloud`.
 | migrate | `cloud migrate up` | one-off task before each deploy | - |
 
 Config is environment variables naming resources (DB secret name, KMS key id, bucket
-name), never secret values. Terraform outputs feed them.
+name), never secret values. Terraform outputs and the one-click templates feed them.
+
+### Container contract (builder A provides, builder B's templates consume)
+
+| Env | Used by | Value |
+|---|---|---|
+| `NICEDAY_CLOUD` | all | `aws`, `gcp`, `azure`, `local` |
+| `NICEDAY_CELL` | all | `us`, `eu`, or `self` for self-managed |
+| `NICEDAY_ADDR` | api, ingest, all | listen address, default `:8080`; `GET /healthz` on it |
+| `NICEDAY_DB_SECRET` | every role | name of the secret holding this role's Postgres URL (`postgres://<login>:<pw>@host:5432/niceday?sslmode=verify-full`). Each service gets its own: api/ingest the api login, worker the worker login, retention the retention login, migrate the owner |
+| `NICEDAY_API_DB_SECRET`, `NICEDAY_WORKER_DB_SECRET`, `NICEDAY_RETENTION_DB_SECRET` | migrate | secrets whose URLs carry the login names and passwords migrate creates or updates (B creates these secrets with random passwords) |
+| `NICEDAY_KMS_KEY` | api, worker | key id / ARN / Key Vault key URL |
+| `NICEDAY_AUDIT_BUCKET` | worker | our Object Lock archive bucket |
+| `NICEDAY_SETUP_TOKEN_SECRET` | api | secret holding the first-run setup token |
+| `NICEDAY_PUBLIC_URL`, `NICEDAY_INGEST_URL` | api | URLs shown in the console and the enroll command |
+| `NICEDAY_WEB_DIR` | api, all | console static files (in the image) |
+
+`cloud migrate up` is idempotent and safe to run on every deploy. `cloud retention`
+runs daily as a scheduled task (EventBridge schedule, Cloud Scheduler + Cloud Run job,
+Container Apps scheduled job, or inside `cloud all` for compose). With
+`NICEDAY_CLOUD=local` the queue is in memory, so compose runs `cloud all` in one
+container; Postgres in compose still uses separate owner and app logins, because an
+app connected as the `postgres` superuser would bypass RLS.
 
 ## Easy install (self-managed)
 
@@ -38,7 +60,13 @@ steps are in [INSTALL.md](../INSTALL.md).
 | Templates over 51,200 bytes must come from S3 anyway; nested stacks need S3 too | One self-contained template; no nested stacks |
 | "Deploy to Azure" (`https://portal.azure.com/#create/Microsoft.Template/uri/<url-encoded URL>`) needs ARM JSON at a public URL; raw GitHub URLs work | Commit compiled `azuredeploy.json` next to `main.bicep`; CI fails if they differ |
 | Cloud Run pulls from Artifact Registry (and Docker Hub), not from ghcr.io directly | `deploy.sh` creates an Artifact Registry remote repository with ghcr.io as upstream (verify in build; fallback: mirror to Docker Hub) |
-| Nodes send bearer tokens; TLS is mandatory | AWS without a domain: CloudFront in front of the ALB gives `https://<id>.cloudfront.net` (D-24). Cloud Run and Container Apps give HTTPS hostnames by default. Compose binds to localhost unless `NICEDAY_TLS_CERT`/`KEY` are set |
+| Nodes send bearer tokens; TLS is mandatory | AWS without a domain: CloudFront gives `https://<id>.cloudfront.net` and reaches an **internal** ALB through a CloudFront VPC origin, so tokens never cross the internet in plain HTTP between CloudFront and the ALB (D-25; a public HTTP ALB origin is not acceptable). Cloud Run and Container Apps give HTTPS hostnames by default. Compose binds to localhost unless `NICEDAY_TLS_CERT`/`KEY` are set |
+| CloudFront must pass `Authorization` and must not cache | Behaviors use the managed `CachingDisabled` cache policy and `AllViewerExceptHostHeader` origin request policy, all methods allowed; the M2 test checks that `GET /v1/policy` with a node token returns 200 through CloudFront |
+| A WAF web ACL for CloudFront can only be created in us-east-1 | The quick-create stack can run in any region, so the template attaches a regional WAF web ACL to the internal ALB, and its rate-based rules key on `X-Forwarded-For` (forwarded IP config), not the source IP, which is CloudFront's |
+| ACM DNS validation without `HostedZoneId` blocks the stack until the user adds the CNAME | INSTALL.md says so; the stack shows the record in its events |
+| One-off migrate before services start | A Lambda-backed custom resource with inline code (`ZipFile`, no S3 asset) runs the ECS migrate task and waits for it |
+| Cloud Run worker polls the outbox | Worker service: min instances 1 and CPU always allocated (instance-based billing), or it is throttled between requests. Migrate and retention are Cloud Run jobs. Cloud SQL through the Cloud SQL connector (unix socket) |
+| Deploy to Azure cannot run scripts by default | Key Vault uses RBAC; the template grants the deploying user (`deployer().objectId`) "Key Vault Secrets User" so the setup token can be read. DB passwords come from `newGuid()` parameter defaults written straight to Key Vault. `az bicep build` output embeds the Bicep version, so CI pins it for the `azuredeploy.json` diff |
 
 ### AWS CloudFormation template parameters
 
@@ -52,14 +80,18 @@ Minimal on purpose; everything else has a default.
 | `Size` | `small` | `small` / `medium` / `large`, see below |
 | `ImageTag` | the template's release version | Pin or upgrade the image |
 
+The release bucket holding templates must allow public `GetObject` on the template
+path only (no listing); quick-create works from any region with one bucket.
+
 | Size | Nodes (guide) | ECS tasks (api / ingest / worker) | RDS | NAT | Rough cost / month (us-east-1, verify with the AWS calculator) |
 |---|---|---|---|---|---|
 | small | up to 200 | 1 / 1 / 1, 0.25 vCPU, 0.5 GB, public subnets with SG-only access (no NAT) | `db.t4g.micro`, single-AZ, 20 GB | none | ~$60-90 |
 | medium | up to 2,000 | 2 / 2 / 1, 0.5 vCPU, 1 GB | `db.t4g.medium`, Multi-AZ, 50 GB | 1 | ~$250-350 |
 | large | up to 20,000 | 3 / 3 / 2, 1 vCPU, 2 GB | `db.r7g.large`, Multi-AZ, 100 GB, RDS Proxy | 1 per AZ | ~$800-1,100 |
 
-The template creates: VPC (2 AZs small, 3 otherwise), ALB, optional CloudFront, WAF
-(managed core rules + rate limit), ECS cluster and 3 services, a one-off migrate
+The template creates: VPC (2 AZs small, 3 otherwise), ALB (internal behind a
+CloudFront VPC origin when `DomainName` is empty; internet-facing with ACM when set),
+optional CloudFront, regional WAF on the ALB (managed core rules + rate limit), ECS cluster and 3 services, a one-off migrate
 task run by a custom resource before services start, RDS (encrypted with a new KMS
 key), Secrets Manager secrets (DB credentials, setup token), S3 audit bucket
 (Object Lock), CloudWatch log groups and basic alarms, least-privilege task roles.

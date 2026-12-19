@@ -19,6 +19,15 @@ info:
     - Errors use the `Error` schema. 401 = no or bad credential, 403 = role too low,
       404 = not found or other tenant, 409 = conflict, 422 = validation, 429 = rate limit.
     - List endpoints use cursor pagination: `?cursor=&limit=` (limit 1-200, default 50).
+      The response has `next_cursor` (absent on the last page). Cursors are opaque.
+    - Every response carries `X-Request-Id` (also `Error.request_id`); a client-sent
+      `X-Request-Id` is logged but replaced if it is not 1-64 `[A-Za-z0-9._-]`.
+    - Creates are naturally idempotent by their unique name (fleet slug, node name):
+      a retry gets 409. There is no `Idempotency-Key`, because endpoints that return
+      a secret once (node token, API key, SCIM token) must never replay it.
+    - Ingest (`/v1/*`) must accept requests exactly as the OSS node sends them: no
+      `Content-Type` header on `POST /v1/report`, `"items": null` when a node has no
+      tow/review items, any 2xx is success. Ingest error bodies are not read by nodes.
     - No endpoint sends paths, globs or patterns to nodes, and no endpoint commands
       a node to act (invariants I1, I2).
 servers:
@@ -53,10 +62,12 @@ paths:
     get:
       tags: [node]
       summary: Effective policy for the token's fleet (OSS compatible)
+      description: Node token, or an API key scoped to one fleet (role viewer or higher). An org-wide key names no fleet and gets 403.
       security: [{nodeToken: []}, {apiKey: []}]
       responses:
         "200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Policy"}}}}
         "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
         "429": {$ref: "#/components/responses/Error"}
     put:
       tags: [node]
@@ -77,6 +88,9 @@ paths:
       tags: [node]
       summary: Node report (OSS compatible)
       description: |
+        The OSS node sends no Content-Type; do not require one. A node resends
+        unacknowledged actions with its next report, so store actions idempotently by
+        (node, lot id, action, action time).
         Body at most 4 MiB (413). `node` must be empty or equal the token's node (403).
         Actions other than tow and crush are rejected (400). Items beyond 500 are dropped.
         Reports are never rejected for billing reasons: they carry audit records of
@@ -132,7 +146,12 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, required: [email], properties: {email: {type: string, format: email}}}
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string, format: email}
+                org: {$ref: "#/components/schemas/Slug", description: "org to sign in to (org switch). A session is for one org; switching always runs that org's login rules, e.g. enforced SSO"}
       responses:
         "200":
           description: next step
@@ -144,6 +163,28 @@ paths:
                 properties:
                   next: {type: string, enum: [redirect, check_email]}
                   redirect_url: {type: string, format: uri}
+  /auth/signup:
+    post:
+      tags: [setup]
+      summary: Hosted SaaS only. Sends a magic link; following it creates the org (store.Bootstrap) and the owner
+      description: Always 202, whether or not the email or slug exists, so neither can be probed. A taken slug is reported after the link is followed. Self-managed installs use /setup and answer 404 here.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, org_name, org_slug]
+              additionalProperties: false
+              properties:
+                email: {type: string, format: email}
+                org_name: {type: string}
+                org_slug: {$ref: "#/components/schemas/Slug"}
+      responses:
+        "202": {description: check email}
+        "404": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
   /auth/magic/{token}:
     get:
       tags: [sso]
@@ -157,7 +198,7 @@ paths:
       tags: [sso]
       security: []
       parameters: [{$ref: "#/components/parameters/Connection"}]
-      responses: {"302": {description: redirect to IdP with state, nonce, PKCE}}
+      responses: {"302": {description: "redirect to IdP with state, nonce, PKCE"}}
   /auth/oidc/{connection}/callback:
     get:
       tags: [sso]
@@ -231,7 +272,7 @@ paths:
       responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Org"}}}}}
     patch:
       tags: [org]
-      description: "owner/admin. `force_observe` (kill switch), `path_mode`, `sso_enforced` (owner), `audit_retention_days` (owner)"
+      description: "owner/admin. `force_observe` (kill switch), `path_mode`, `audit_retention_days` (owner). `sso_enforced` is set only through PUT .../sso (builder D), which checks for an enabled connection"
       requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/OrgPatch"}}}}
       responses:
         "200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Org"}}}}
@@ -275,7 +316,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}]
     get:
       tags: [policy]
-      responses: {"200": {description: override, default and effective, content: {application/json: {schema: {$ref: "#/components/schemas/FleetPolicy"}}}}}
+      responses: {"200": {description: "override, default and effective", content: {application/json: {schema: {$ref: "#/components/schemas/FleetPolicy"}}}}}
     put:
       tags: [policy]
       description: Replaces the override. null = inherit.
@@ -308,7 +349,7 @@ paths:
   /api/v1/orgs/{org}/fleets/{fleet}/nodes/{node}:
     parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}, {$ref: "#/components/parameters/Node"}]
     get: {tags: [nodes], responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}}}
-    delete: {tags: [nodes], description: Revokes tokens, keeps history and audit., responses: {"204": {description: deleted}}}
+    delete: {tags: [nodes], description: "Revokes tokens, keeps history and audit.", responses: {"204": {description: deleted}}}
   /api/v1/orgs/{org}/fleets/{fleet}/nodes/{node}/rotate:
     parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}, {$ref: "#/components/parameters/Node"}]
     post:
@@ -324,7 +365,7 @@ paths:
       responses: {"200": {description: new token, content: {application/json: {schema: {$ref: "#/components/schemas/NodeWithToken"}}}}}
   /api/v1/orgs/{org}/fleets/{fleet}/nodes/{node}/revoke:
     parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}, {$ref: "#/components/parameters/Node"}]
-    post: {tags: [nodes], responses: {"204": {description: all tokens revoked, effective on the next request}}}
+    post: {tags: [nodes], responses: {"204": {description: "all tokens revoked, effective on the next request"}}}
   /api/v1/orgs/{org}/fleets/{fleet}/nodes/{node}/report:
     parameters: [{$ref: "#/components/parameters/Org"}, {$ref: "#/components/parameters/Fleet"}, {$ref: "#/components/parameters/Node"}]
     get:
@@ -407,15 +448,26 @@ paths:
 
   /api/v1/orgs/{org}/members:
     parameters: [{$ref: "#/components/parameters/Org"}]
-    get: {tags: [members], responses: {"200": {description: ok, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Member"}}, next_cursor: {type: string}}}}}}}}
+    get:
+      tags: [members]
+      parameters: [{$ref: "#/components/parameters/Cursor"}, {$ref: "#/components/parameters/Limit"}]
+      responses: {"200": {description: ok, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/Member"}}, next_cursor: {type: string}}}}}}}
   /api/v1/orgs/{org}/members/{user}:
     parameters: [{$ref: "#/components/parameters/Org"}, {name: user, in: path, required: true, schema: {type: string, format: uuid}}]
     patch:
       tags: [members]
-      description: SCIM-managed members get 409; change them in the IdP.
-      requestBody: {content: {application/json: {schema: {type: object, properties: {role: {$ref: "#/components/schemas/Role"}}}}}}
+      description: "SCIM-managed members get 409 for `role`; change it in the IdP. `fleet_roles` (Enterprise) replaces the member's fleet bindings."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                role: {$ref: "#/components/schemas/Role"}
+                fleet_roles: {type: array, items: {$ref: "#/components/schemas/FleetRole"}}
       responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Member"}}}}, "409": {$ref: "#/components/responses/Error"}}
-    delete: {tags: [members], description: Removes membership and revokes sessions. The last owner cannot be removed (409)., responses: {"204": {description: removed}}}
+    delete: {tags: [members], description: "Removes membership and revokes sessions. The last owner cannot be removed (409).", responses: {"204": {description: removed}}}
   /api/v1/orgs/{org}/invitations:
     parameters: [{$ref: "#/components/parameters/Org"}]
     post:
@@ -425,7 +477,10 @@ paths:
 
   /api/v1/orgs/{org}/api-keys:
     parameters: [{$ref: "#/components/parameters/Org"}]
-    get: {tags: [keys], responses: {"200": {description: ok, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/ApiKey"}}}}}}}}}
+    get:
+      tags: [keys]
+      parameters: [{$ref: "#/components/parameters/Cursor"}, {$ref: "#/components/parameters/Limit"}]
+      responses: {"200": {description: ok, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/ApiKey"}}, next_cursor: {type: string}}}}}}}
     post:
       tags: [keys]
       requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/ApiKeyCreate"}}}}
@@ -475,7 +530,7 @@ paths:
   /webhooks/aws-marketplace:
     post: {tags: [billing], security: [], description: SNS notification; signature and topic ARN verified., responses: {"200": {description: ok}}}
   /marketplace/aws:
-    post: {tags: [billing], security: [], description: Fulfillment landing; resolves the registration token, then shows the region picker., responses: {"303": {description: redirect}}}
+    post: {tags: [billing], security: [], description: "Fulfillment landing; resolves the registration token, then shows the region picker.", responses: {"303": {description: redirect}}}
 
 components:
   securitySchemes:
@@ -508,6 +563,10 @@ components:
     Role: {type: string, enum: [owner, admin, viewer, auditor, member], description: "member has no org-wide access; see fleet_roles"}
     KeyRole: {type: string, enum: [admin, viewer, auditor, enroller]}
     Mode: {type: string, enum: [observe, tow]}
+    FleetRole:
+      type: object
+      required: [fleet, role]
+      properties: {fleet: {$ref: "#/components/schemas/Slug"}, role: {type: string, enum: [admin, viewer]}}
 
     Policy:
       description: Exactly the OSS Policy fields. Never extend with paths or patterns (I1).
@@ -522,11 +581,11 @@ components:
         junk_idle_hours: {type: integer, minimum: 1, maximum: 87600}
         lot_days: {type: integer, minimum: 1, maximum: 3650}
     PolicyPatch:
-      description: OSS PUT semantics; fields left out keep their value. Unknown fields are 400.
+      description: OSS PUT semantics; fields left out keep their value; values are clamped, not rejected. Unknown fields are 400.
       type: object
       additionalProperties: false
       properties:
-        mode: {$ref: "#/components/schemas/Mode"}
+        mode: {type: string, description: "any value other than `tow` means observe, as the OSS clamp does, so an off switch such as `{\"mode\":\"off\"}` always works"}
         worktree_idle_hours: {type: integer}
         temp_idle_hours: {type: integer}
         branch_idle_hours: {type: integer}
@@ -560,7 +619,7 @@ components:
       type: object
       required: [kind, path, bytes, verdict, reason]
       properties:
-        kind: {type: string, enum: [worktree, ghost, branch, temp, junk]}
+        kind: {type: string, description: "worktree, ghost, branch, temp or junk today; accept unknown kinds from newer nodes"}
         path: {type: string, description: "branch name for kind branch; may be redacted per org path_mode"}
         repo: {type: string}
         branch: {type: string}
@@ -590,7 +649,7 @@ components:
         mode: {$ref: "#/components/schemas/Mode"}
         time: {type: string, format: date-time, description: set by the server}
         totals: {type: object, additionalProperties: {$ref: "#/components/schemas/Tally"}, description: "keys tow, review, keep, lot"}
-        items: {type: array, maxItems: 500, items: {$ref: "#/components/schemas/Item"}}
+        items: {type: [array, "null"], items: {$ref: "#/components/schemas/Item"}, description: "null when the node has nothing to tow or review; the server keeps the first 500"}
         actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
         auth: {type: string, enum: [node, shared], description: set by the server}
 
@@ -601,7 +660,7 @@ components:
         user: {type: object, required: [id, email], properties: {id: {type: string, format: uuid}, email: {type: string}, name: {type: string}}}
         org: {$ref: "#/components/schemas/Org"}
         role: {$ref: "#/components/schemas/Role"}
-        fleet_roles: {type: array, items: {type: object, properties: {fleet: {$ref: "#/components/schemas/Slug"}, role: {type: string, enum: [admin, viewer]}}}}
+        fleet_roles: {type: array, items: {$ref: "#/components/schemas/FleetRole"}}
         orgs: {type: array, items: {type: object, properties: {slug: {type: string}, name: {type: string}, role: {$ref: "#/components/schemas/Role"}}}}
         csrf: {type: string, description: value for the X-Niceday-CSRF header}
     Org:
@@ -625,7 +684,6 @@ components:
         name: {type: string}
         force_observe: {type: boolean}
         path_mode: {type: string, enum: [full, hashed, none]}
-        sso_enforced: {type: boolean}
         audit_retention_days: {type: integer, minimum: 90, maximum: 2557}
 
     FleetCreate:
@@ -764,7 +822,7 @@ components:
         config:
           type: object
           description: "s3: bucket, prefix, region, role_arn (external id is generated by us and returned). gcs: bucket, prefix. azblob: account, container, prefix. webhook: url, format (json, splunk_hec, datadog)."
-        secret: {type: string, writeOnly: true, description: webhook HMAC secret or HEC token; stored encrypted, never returned}
+        secret: {type: string, writeOnly: true, description: "webhook HMAC secret or HEC token; stored encrypted, never returned"}
     AuditSink:
       type: object
       required: [id, kind, config, enabled]
@@ -773,6 +831,8 @@ components:
         kind: {type: string}
         config: {type: object}
         external_id: {type: string, description: for S3 role trust policies}
+        verify_token: {type: string, description: "gcs and azblob: the customer writes this value to `<prefix>/niceday-verify.txt`; exports start only after it matches (no external ID exists there, so this stops one org exporting into a bucket another org granted us). The worker never writes that name."}
+        verified: {type: boolean}
         enabled: {type: boolean}
         exported_seq: {type: integer}
         last_success_at: {type: string, format: date-time}
@@ -788,6 +848,7 @@ components:
         role: {$ref: "#/components/schemas/Role"}
         source: {type: string, enum: [invite, scim, sso_jit, signup]}
         active: {type: boolean}
+        fleet_roles: {type: array, items: {$ref: "#/components/schemas/FleetRole"}}
     ApiKeyCreate:
       type: object
       required: [name, role, expires_in_seconds]
@@ -833,6 +894,7 @@ components:
         jit_role: {type: [string, "null"], enum: [viewer, auditor, null]}
         group_roles: {type: object, additionalProperties: {type: string, enum: [admin, viewer, auditor]}, description: SCIM/IdP group -> role}
         enabled: {type: boolean}
+        sso_enforced: {type: boolean, description: "owner only; 422 unless the connection is enabled and a domain is verified"}
     SsoSettings:
       type: object
       properties:

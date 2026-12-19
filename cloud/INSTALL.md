@@ -33,7 +33,9 @@ only: one Postgres container, no backups, localhost only.
 1. Click **Launch Stack** in the README (opens CloudFormation quick-create in your
    account with the template for this release).
 2. Fill in `AdminEmail`. Leave `DomainName` empty to get an HTTPS
-   `*.cloudfront.net` address, or set your own domain. Pick `Size`.
+   `*.cloudfront.net` address, or set your own domain. Pick `Size`. With a domain
+   but no `HostedZoneId`, the stack waits until you add the certificate's
+   validation CNAME (shown in the stack events) at your DNS provider.
 3. Tick the IAM acknowledgement and create. When it finishes, open the stack's
    **Outputs**: `ConsoleURL`, `IngestURL`, and a link to the setup-token secret.
 

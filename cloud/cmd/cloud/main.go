@@ -5,13 +5,14 @@
 //
 //	cloud api      console API, auth, SCIM, webhooks, static console (--web-dir)
 //	cloud ingest   OSS node protocol: /v1/policy, /v1/report, /v1/nodes
-//	cloud worker   outbox: audit export, SIEM, billing usage, partitions, retention
-//	cloud migrate  up | status
+//	cloud worker     outbox: audit export, SIEM, billing usage, partitions
+//	cloud retention  delete expired audit rows (own DB login, niceday_retention)
+//	cloud migrate    up | status (owner login; also creates the login roles)
+//	cloud all        api + ingest + worker in one process (docker compose only)
 //	cloud version
 //
 // Configuration is environment variables that name resources, never secret
-// values: NICEDAY_CLOUD (aws|gcp|azure|local), NICEDAY_CELL, NICEDAY_DB_SECRET,
-// NICEDAY_KMS_KEY, NICEDAY_AUDIT_BUCKET, NICEDAY_ADDR. Owner: builder A.
+// values; the full list is the container contract in docs/CLOUD.md. Owner: builder A.
 package main
 
 import (

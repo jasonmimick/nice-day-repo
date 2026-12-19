@@ -39,8 +39,8 @@ type Secrets interface {
 }
 
 // KMS encrypts small values (SSO client secrets, webhook secrets) with envelope
-// encryption under the cell key. aad binds ciphertext to its row, e.g.
-// "sso_connections:<id>", so it cannot be moved to another row or tenant.
+// encryption under the cell key. aad binds ciphertext to its tenant and row, e.g.
+// "sso_connections:<org id>:<id>", so it cannot be moved to another row or tenant.
 type KMS interface {
 	Encrypt(ctx context.Context, plaintext, aad []byte) ([]byte, error)
 	Decrypt(ctx context.Context, ciphertext, aad []byte) ([]byte, error)
