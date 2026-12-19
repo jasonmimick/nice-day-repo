@@ -1,0 +1,14 @@
+{
+  "name": "niceday",
+  "displayName": "Nice Day Repo",
+  "version": "0.2.0",
+  "description": "Find what coding agents leave behind (worktrees, branches, temp folders), tow it to a reversible impound lot, and claim the worktree Claude is working in so it is never towed. Needs the niceday binary.",
+  "author": {
+    "name": "Jason Mimick",
+    "url": "https://github.com/jasonmimick"
+  },
+  "homepage": "https://github.com/jasonmimick/nice-day-repo",
+  "repository": "https://github.com/jasonmimick/nice-day-repo",
+  "license": "Apache-2.0",
+  "keywords": ["git", "worktree", "cleanup", "disk-space", "agents"]
+}
