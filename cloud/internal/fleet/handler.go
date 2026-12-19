@@ -89,8 +89,8 @@ func bearer(r *http.Request) string {
 }
 
 type caller struct {
-	node *NodeIdentity        // node token
-	key  *identity.Principal  // API key
+	node *NodeIdentity       // node token
+	key  *identity.Principal // API key
 }
 
 // authenticate resolves the bearer: ndt_ through the node-token lookup, ndk_

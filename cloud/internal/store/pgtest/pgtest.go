@@ -42,7 +42,7 @@ type Env struct {
 	Owner, API, Worker, Retention redact.Secret
 	// Super is the superuser URL of the server (test setup only).
 	Super redact.Secret
-	stop                          func()
+	stop  func()
 }
 
 // Stop shuts the server down and deletes its files.
