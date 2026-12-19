@@ -7,7 +7,8 @@
 # worktree, if someone else has claimed it since (niceday keeps one record per
 # path, and done would replace theirs), or if the claims cannot be read.
 #
-# SessionEnd hooks share a 1.5 second budget. This script makes two niceday calls
+# SessionEnd hooks share a 1.5 second budget. This script makes one niceday call
+# (done --if-owner, which checks the owner and writes under niceday's claims lock)
 # and a few git calls, always exits 0 and prints nothing.
 
 main() {

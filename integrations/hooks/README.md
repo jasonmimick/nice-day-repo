@@ -5,8 +5,8 @@ not delete them yourself. Make two calls instead:
 
 | When | Call | Instead of |
 |---|---|---|
-| You create or reopen a worktree | `niceday claim "$WORKTREE" --by <tool>` | nothing |
-| The agent or session is finished | `niceday done "$WORKTREE" --by <tool>` | `rm -rf "$WORKTREE"`, `git worktree remove --force` |
+| You create or reopen a worktree | `niceday claim "$WORKTREE" --by <tool> --if-free` | nothing |
+| The agent or session is finished | `niceday done "$WORKTREE" --by <tool> --if-owner` | `rm -rf "$WORKTREE"`, `git worktree remove --force` |
 
 That is the whole integration. niceday keeps a claimed path (for 24 hours by
 default; claim again to renew), and once it is done tows it after 1 hour idle, only
@@ -20,9 +20,11 @@ with short time limits.
 
 ## niceday-hook
 
-`niceday` itself does not check who owns a claim: `done` marks any claim done,
-and `claim` replaces any claim. In hooks, use `niceday-hook`, which adds the
-checks a hook needs:
+Plain `niceday claim` replaces any claim and `niceday done` marks any claim done.
+To respect other owners, add `--if-free` to `claim` and `--if-owner` to `done`:
+niceday then checks the owner and writes in one step under its claims lock, and
+exits 3 with `held by <owner>` on stderr if the path is someone else's. In hooks,
+use `niceday-hook`, which does that and adds the other checks a hook needs:
 
 ```sh
 niceday-hook claim "$WORKTREE" --by mytool            # skips if someone else holds a live claim
@@ -51,7 +53,9 @@ niceday-hook tow   [folder]                           # dry run, y/N, then tow -
 - It finds `niceday` through `$NICEDAY`, `$NICEDAY_BIN`, `PATH`, then
   `~/.local/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, since GUI apps and
   plugins often get a short `PATH`.
-- It needs only POSIX sh and niceday; it uses `jq` when present.
+- It needs only POSIX sh and a niceday with `claim --if-free` and
+  `done --if-owner`. With an older niceday, `claim` and `done` change nothing
+  (silently, as always); update niceday.
 
 ## Examples
 
@@ -87,12 +91,3 @@ tools and no way to delete anything.
 - Replace, shorten or mark done a claim by another owner.
 - Claim or mark done `/`, `$HOME`, a folder above it, or a main checkout.
 - Fail or print in `claim` or `done`, so it cannot break the tool that calls it.
-
-## Known limit
-
-`niceday` has no compare-and-set for claims, so the owner check and the write
-are two steps. A claim another tool makes in the instant between them can be
-replaced by this hook's claim (the path stays claimed, possibly for a shorter
-time) or by this hook's done record (the path can then be towed after 1 hour
-idle, still only if every safety check passes, and the tow is reversible).
-Nothing is moved or deleted by the hook itself.

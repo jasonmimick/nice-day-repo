@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -29,9 +30,12 @@ const usage = `Nice Day Repo: cleans up after coding agents.
   niceday release <id>              put an item back
   niceday crush --yes               delete items past the holding period
 
-  niceday claim <path> --by <agent> [--ttl 24h]
-                                    record that a path is in use (kept while claimed)
-  niceday done <path>               record that its owner has finished
+  niceday claim <path> --by <agent> [--ttl 24h] [--if-free]
+                                    record that a path is in use (kept while claimed);
+                                    --if-free: exit 3 if another owner holds it
+  niceday done <path> [--by <agent> --if-owner]
+                                    record that its owner has finished; --if-owner:
+                                    exit 3 unless <agent> holds the live claim
   niceday claims                    list claims
 
   niceday mcp [folder...]           run an MCP server on stdin and stdout
@@ -62,6 +66,10 @@ func main() {
 	}
 	if err := run(os.Args[1], os.Args[2:]); err != nil {
 		fmt.Fprintln(os.Stderr, "niceday:", err)
+		var held *HeldError
+		if errors.As(err, &held) {
+			os.Exit(heldExit)
+		}
 		os.Exit(1)
 	}
 }
@@ -114,12 +122,17 @@ func run(cmd string, args []string) error {
 	case "claim", "done", "claims":
 		by := f.String("by", "", "agent or session that uses the path")
 		ttl := defaultClaimTTL
-		if cmd == "claim" {
+		var ifFree, ifOwner bool
+		switch cmd {
+		case "claim":
 			f.DurationVar(&ttl, "ttl", defaultClaimTTL, "how long the claim lasts; claim again to renew")
+			f.BoolVar(&ifFree, "if-free", false, "claim only if no other owner holds a live claim on the path (exit 3 if one does)")
+		case "done":
+			f.BoolVar(&ifOwner, "if-owner", false, "mark done only if --by holds the live claim on the path (exit 3 otherwise)")
 		}
 		asJSON := f.Bool("json", false, "print JSON")
 		pos := parse(f, args)
-		return claimsCommand(cmd, pos, *by, ttl, *asJSON)
+		return claimsCommand(cmd, pos, *by, ttl, *asJSON, ifFree, ifOwner)
 	case "mcp":
 		cfg, err := setup(conf, parse(f, args))
 		if err != nil {

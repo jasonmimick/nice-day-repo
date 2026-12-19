@@ -199,17 +199,21 @@ var mcpTools = []mcpTool{
 		"List items in the impound lot that came from the server's folders, with the id to pass to release. Read-only.",
 		schema(map[string]any{}), hints(true, false, true)},
 	{"claim", "Claim a path",
-		"Record that an agent is using a path, so it and everything under it are kept until the claim expires. Claim again to renew.",
+		"Record that an agent is using a path, so it and everything under it are kept until the claim expires. Claim again to renew. With if_free, a live claim by another owner is left alone and the call fails with \"held by <owner>\".",
 		schema(map[string]any{
 			"path": str("Absolute path of a worktree or folder inside the server's folders"),
 			"by":   str("Name of the agent or session that uses the path"),
 			"ttl":  str(`How long the claim lasts, as a Go duration such as "24h" or "90m". Default 24h, at most 720h.`),
+			"if_free": map[string]any{"type": "boolean",
+				"description": "Claim only if no other owner holds a live claim on the path (an expired claim, a done record or your own claim are fine). Checked and written atomically. Default false."},
 		}, "path", "by"), hints(false, false, true)},
 	{"done", "Mark a path done",
-		"Record that the owner has finished with a path. It can then be towed after 1 hour idle instead of the usual idle time; every safety check still applies.",
+		"Record that the owner has finished with a path. It can then be towed after 1 hour idle instead of the usual idle time; every safety check still applies. With if_owner, the path is marked done only if by holds its live claim.",
 		schema(map[string]any{
 			"path": str("Absolute path inside the server's folders"),
-			"by":   str("Name of the agent or session that finished (optional)"),
+			"by":   str("Name of the agent or session that finished (optional; required with if_owner)"),
+			"if_owner": map[string]any{"type": "boolean",
+				"description": "Mark done only if by holds the live claim on the path; otherwise nothing changes and the call fails. Checked and written atomically. Default false."},
 		}, "path"), hints(false, false, true)},
 	{"tow", "Tow items to the impound lot",
 		"Move items from a scan into the impound lot. Each item is checked again first; only items whose verdict is tow are moved, and items needing review are refused. Undo with release.",
@@ -391,7 +395,10 @@ func (m *mcpServer) lot(args json.RawMessage) (any, error) {
 }
 
 func (m *mcpServer) claim(args json.RawMessage) (any, error) {
-	var a struct{ Path, By, TTL string }
+	var a struct {
+		Path, By, TTL string
+		IfFree        bool `json:"if_free"`
+	}
 	if err := decode(args, &a); err != nil {
 		return nil, err
 	}
@@ -405,11 +412,14 @@ func (m *mcpServer) claim(args json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
-	return claimPath(p, a.By, ttl, time.Now())
+	return claimPathIf(p, a.By, ttl, time.Now(), a.IfFree)
 }
 
 func (m *mcpServer) done(args json.RawMessage) (any, error) {
-	var a struct{ Path, By string }
+	var a struct {
+		Path, By string
+		IfOwner  bool `json:"if_owner"`
+	}
 	if err := decode(args, &a); err != nil {
 		return nil, err
 	}
@@ -417,7 +427,7 @@ func (m *mcpServer) done(args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return markDone(p, a.By, time.Now())
+	return markDoneIf(p, a.By, time.Now(), a.IfOwner)
 }
 
 type towOutcome struct {

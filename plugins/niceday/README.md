@@ -53,9 +53,11 @@ install line above.
   nothing running in it).
 
 The hooks look for `niceday` on `PATH`, then in `$NICEDAY_BIN` and
-`~/.local/bin`. They use `jq` when it is installed; without it they read niceday's
-JSON with sed and awk, and change nothing when a path cannot be matched reliably.
-They need macOS or Linux (`sh` and `git` on `PATH`). They always exit 0, print
+`~/.local/bin`. They check ownership inside niceday (`claim --if-free`,
+`done --if-owner`), which checks and writes in one step under its claims lock, so
+another owner's claim is never replaced or marked done, even one made a moment
+before; this needs a niceday that has those flags (with an older one the hooks
+change nothing). They need macOS or Linux (`sh` and `git` on `PATH`). They always exit 0, print
 nothing, and never block a session. They remember which path each session claimed in the plugin's data folder
 (`~/.claude/plugins/data/niceday-nice-day-repo/sessions`).
 
