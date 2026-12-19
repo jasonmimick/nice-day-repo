@@ -87,6 +87,8 @@ func TestLoginDoesNotRevealUsers(t *testing.T) {
 	}
 	e.expect(e.do("POST", "/auth/login", map[string]string{"email": "not an email"}, creds{}), 422)
 	e.expect(e.do("POST", "/auth/login", map[string]any{"email": "a@b.test", "extra": 1}, creds{}), 422)
+	// A cross-site form (no JSON content type) is refused.
+	e.expect(e.do("POST", "/auth/login", `{"email":"owner@acme.test"}`, creds{}), 422)
 }
 
 func TestMagicLinkRateLimit(t *testing.T) {

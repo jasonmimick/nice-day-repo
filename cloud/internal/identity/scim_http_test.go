@@ -157,6 +157,9 @@ func TestSCIMGroupsRoles(t *testing.T) {
 	if r := e.db.scalar(t, `SELECT role FROM memberships WHERE user_id = $1`, o.id); r != "owner" {
 		t.Fatalf("owner recomputed to %v", r)
 	}
+	// The IdP cannot deactivate or delete the last owner.
+	e.expect(e.do("PATCH", "/scim/v2/Users/"+ownerSCIM, patchActive(false), c), 409)
+	e.expect(e.do("DELETE", "/scim/v2/Users/"+ownerSCIM, nil, c), 409)
 	// Members from another org cannot be added to a group.
 	b := e.signup("beta", "owner@beta.test")
 	bs := e.db.scalar(t, `SELECT scim_id::text FROM memberships WHERE user_id = $1`, b.id).(string)

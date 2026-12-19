@@ -270,6 +270,12 @@ func (s *Service) applyUserChange(r *http.Request, id string, c userChange) (sci
 			return err
 		}
 		if c.active != nil && *c.active != m.active {
+			if !*c.active {
+				if err := lastOwnerGuard(ctx, tx, m); err != nil {
+					detail = "the last owner cannot be deactivated"
+					return err
+				}
+			}
 			if _, err := tx.Exec(ctx, `UPDATE memberships SET active = $3 WHERE org_id = $1 AND scim_id = $2::uuid`, org, id, *c.active); err != nil {
 				return err
 			}
@@ -289,6 +295,22 @@ func (s *Service) applyUserChange(r *http.Request, id string, c userChange) (sci
 		return err
 	})
 	return m, detail, err
+}
+
+// lastOwnerGuard stops an IdP from deactivating or deleting the org's last
+// active owner, which would leave nobody able to manage SSO or billing.
+func lastOwnerGuard(ctx context.Context, tx store.Tx, m scimMember) error {
+	if m.role != "owner" || !m.active {
+		return nil
+	}
+	n, err := ownerCount(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if n <= 1 {
+		return errSCIMConflict
+	}
+	return nil
 }
 
 // relink handles an IdP email change. users rows are shared across orgs and
@@ -427,9 +449,14 @@ func (s *Service) scimUserPatch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) scimUserDelete(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
+	detail := ""
 	err := s.db.InTenant(r.Context(), func(ctx context.Context, tx store.Tx) error {
 		m, err := memberByID(ctx, tx, r.PathValue("id"))
 		if err != nil {
+			return err
+		}
+		if err := lastOwnerGuard(ctx, tx, m); err != nil {
+			detail = "the last owner cannot be removed"
 			return err
 		}
 		if err := removeMember(ctx, tx, m.userID); err != nil {
@@ -439,7 +466,7 @@ func (s *Service) scimUserDelete(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		s.scimTxErr(w, r, err, "")
+		s.scimTxErr(w, r, err, detail)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -38,10 +39,18 @@ func writeErr(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, body)
 }
 
-var errBadJSON = errors.New("invalid JSON body")
+var (
+	errBadJSON     = errors.New("invalid JSON body")
+	errContentType = errors.New("Content-Type must be application/json")
+)
 
-// decode reads a JSON body (64 KiB cap, unknown fields rejected).
+// decode reads a JSON body (64 KiB cap, unknown fields rejected). The body
+// must be declared application/json, which a cross-site HTML form cannot send
+// without a CORS preflight; this also covers the unauthenticated /auth routes.
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		return errContentType
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {

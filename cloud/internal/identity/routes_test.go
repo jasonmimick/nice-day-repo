@@ -77,7 +77,9 @@ func dummyService(t *testing.T) *Service {
 
 type nopDB struct{}
 
-func (nopDB) InTenant(context.Context, func(context.Context, store.Tx) error) error { return tenant.ErrNoTenant }
+func (nopDB) InTenant(context.Context, func(context.Context, store.Tx) error) error {
+	return tenant.ErrNoTenant
+}
 func (nopDB) System(context.Context, string, func(context.Context, store.Tx) error) error {
 	return tenant.ErrNoTenant
 }

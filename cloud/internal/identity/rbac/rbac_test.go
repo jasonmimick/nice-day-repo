@@ -37,3 +37,37 @@ func TestAllow(t *testing.T) {
 		t.Error("expected CanGrant")
 	}
 }
+
+// TestTableMatchesArchitecture pins the full grid of docs/ARCHITECTURE.md
+// (RBAC); a change here is a product decision.
+func TestTableMatchesArchitecture(t *testing.T) {
+	all := []Permission{ReadFleet, WriteFleet, WritePolicy, EnrollNode, ManageNode, ReadAudit, ReadSinks,
+		WriteSinks, ManageMembers, ManageKeys, ManageSSO, ManageBilling, ManageOrg}
+	want := map[Role][]Permission{
+		Owner:    all,
+		Admin:    {ReadFleet, WriteFleet, WritePolicy, EnrollNode, ManageNode, ReadAudit, ReadSinks, WriteSinks, ManageMembers, ManageKeys},
+		Viewer:   {ReadFleet},
+		Auditor:  {ReadFleet, ReadAudit, ReadSinks},
+		Enroller: {EnrollNode},
+		Member:   {},
+	}
+	for r, ps := range want {
+		has := map[Permission]bool{}
+		for _, p := range ps {
+			has[p] = true
+		}
+		for _, p := range all {
+			if Allowed(r, p) != has[p] {
+				t.Errorf("%s/%s: got %v", r, p, Allowed(r, p))
+			}
+		}
+	}
+	for _, r := range []Role{Admin, Viewer, Auditor, Enroller} {
+		if !KeyRole(r) {
+			t.Errorf("%s should be a key role", r)
+		}
+	}
+	if KeyRole(Member) || CanGrant(Enroller, Enroller) || CanGrant(Admin, "root") {
+		t.Error("grant rules too loose")
+	}
+}
