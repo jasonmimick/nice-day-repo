@@ -115,6 +115,19 @@ describe('console', () => {
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined()
   })
 
+  it('deleting a fleet needs its id typed first', async () => {
+    const { user, calls } = renderAt('/fleets/laptops')
+    await user.click(await screen.findByRole('button', { name: 'Delete fleet' }))
+    const dialog = screen.getByRole('dialog')
+    const confirm = within(dialog).getByRole('button', { name: 'Delete fleet' })
+    expect(confirm).toBeDisabled()
+    await user.type(within(dialog).getByLabelText('Type laptops to confirm'), 'laptops')
+    expect(confirm).toBeEnabled()
+    await user.click(confirm)
+    expect(await screen.findByRole('heading', { name: 'Fleets', level: 1 })).toBeInTheDocument()
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/v1/orgs/acme/fleets/laptops')).toBe(true)
+  })
+
   it('members, SSO and billing pages render', async () => {
     renderAt('/members')
     expect(await screen.findByText('Sam Okafor')).toBeInTheDocument()

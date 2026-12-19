@@ -31,11 +31,11 @@ export function Login() {
             <dd>none. Sign in below.</dd>
           </dl>
         </div>
-        <div className="tabs" role="tablist" aria-label="Sign in or create an org">
-          <button type="button" role="tab" id="tab-signin" aria-selected={tab === 'signin'} aria-controls="panel-signin" onClick={() => setTab('signin')}>
+        <div className="tabs" role="group" aria-label="Sign in or create an org">
+          <button type="button" id="tab-signin" aria-pressed={tab === 'signin'} onClick={() => setTab('signin')}>
             Sign in
           </button>
-          <button type="button" role="tab" id="tab-signup" aria-selected={tab === 'signup'} aria-controls="panel-signup" onClick={() => setTab('signup')}>
+          <button type="button" id="tab-signup" aria-pressed={tab === 'signup'} onClick={() => setTab('signup')}>
             New org
           </button>
         </div>
@@ -77,7 +77,7 @@ function SignIn() {
 
   if (sent) {
     return (
-      <div id="panel-signin" role="tabpanel" aria-labelledby="tab-signin" className="auth-panel">
+      <div id="panel-signin" className="auth-panel">
         <h1 tabIndex={-1} id="page-title">
           Check your email
         </h1>
@@ -92,7 +92,7 @@ function SignIn() {
   }
 
   return (
-    <form id="panel-signin" role="tabpanel" aria-labelledby="tab-signin" className="auth-panel" onSubmit={submit}>
+    <form id="panel-signin" className="auth-panel" onSubmit={submit}>
       <h1 tabIndex={-1} id="page-title">
         Sign in
       </h1>
@@ -147,7 +147,7 @@ function SignUp() {
 
   if (sent) {
     return (
-      <div id="panel-signup" role="tabpanel" aria-labelledby="tab-signup" className="auth-panel">
+      <div id="panel-signup" className="auth-panel">
         <h1 tabIndex={-1} id="page-title">
           Check your email
         </h1>
@@ -157,7 +157,7 @@ function SignUp() {
   }
 
   return (
-    <form id="panel-signup" role="tabpanel" aria-labelledby="tab-signup" className="auth-panel" onSubmit={submit}>
+    <form id="panel-signup" className="auth-panel" onSubmit={submit}>
       <h1 tabIndex={-1} id="page-title">
         Create an org
       </h1>

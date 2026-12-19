@@ -211,7 +211,8 @@ export function FleetDetail() {
           title={`Delete ${fl.name}?`}
           confirmLabel="Delete fleet"
           danger
-          busy={busy || confirmText !== fl.slug}
+          busy={busy}
+          disabled={confirmText !== fl.slug}
           onCancel={() => {
             setDeleting(false)
             setConfirmText('')

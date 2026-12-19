@@ -63,6 +63,7 @@ export function ConfirmDialog({
   confirmLabel,
   danger,
   busy,
+  disabled,
   onConfirm,
   onCancel,
 }: {
@@ -71,6 +72,8 @@ export function ConfirmDialog({
   confirmLabel: string
   danger?: boolean
   busy?: boolean
+  /** Confirm stays disabled (e.g. until the user types the name). */
+  disabled?: boolean
   onConfirm: () => void
   onCancel: () => void
 }) {
@@ -81,7 +84,7 @@ export function ConfirmDialog({
         <button type="button" className="btn" onClick={onCancel} data-autofocus>
           Cancel
         </button>
-        <button type="button" className={danger ? 'btn btn-danger' : 'btn btn-primary'} onClick={onConfirm} disabled={busy}>
+        <button type="button" className={danger ? 'btn btn-danger' : 'btn btn-primary'} onClick={onConfirm} disabled={busy || disabled}>
           {busy ? 'Working...' : confirmLabel}
         </button>
       </div>

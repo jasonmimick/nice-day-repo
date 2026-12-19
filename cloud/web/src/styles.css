@@ -312,7 +312,7 @@ fieldset:disabled .mode-option { cursor: default; opacity: 0.8; }
 .auth-foot { margin-top: 14px; text-align: center; }
 .tabs { display: flex; gap: 4px; margin-bottom: -1px; }
 .tabs button { flex: 1; min-height: 44px; font: inherit; font-weight: 600; border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; background: #efece3; color: var(--muted); cursor: pointer; }
-.tabs button[aria-selected='true'] { background: var(--card); color: var(--ink); }
+.tabs button[aria-pressed='true'] { background: var(--card); color: var(--ink); }
 .tabs + .auth-panel { border-top-left-radius: 0; border-top-right-radius: 0; }
 
 /* modal */

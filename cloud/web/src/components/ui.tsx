@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { ApiError } from '../api'
 
 export function Logo({ size = 30 }: { size?: number }) {
@@ -185,10 +185,16 @@ export function SecretOnce({ label, value, onDone, children }: { label: string; 
 }
 
 export function Field({ label, hint, children, id }: { label: string; hint?: ReactNode; children: ReactNode; id: string }) {
+  // Tie the hint to the control for screen readers unless the caller already did.
+  let control = children
+  if (hint && isValidElement(children)) {
+    const el = children as ReactElement<{ 'aria-describedby'?: string }>
+    if (!el.props['aria-describedby']) control = cloneElement(el, { 'aria-describedby': id + '-hint' })
+  }
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      {children}
+      {control}
       {hint && (
         <p className="hint" id={id + '-hint'}>
           {hint}
