@@ -9,11 +9,17 @@
 --   saml_replay         assertion IDs already accepted, until they expire.
 --   scim_groups,
 --   scim_group_members  SCIM Groups; roles come from scim_group_roles.
+--   memberships.scim_id the SCIM resource id of a member. It stays the same
+--                       when an IdP email change re-links the membership to
+--                       another user row, so the IdP keeps addressing it.
 --
 -- New lookups (SECURITY DEFINER, minimum data):
 --   sso_connection_org(id)  connection id in an SSO URL -> org, kind, enabled
 --   user_id_for_email(e)    login by email without creating a user
 --   setup_done()            whether any org exists (self-managed /setup)
+
+ALTER TABLE memberships ADD COLUMN scim_id uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE memberships ADD CONSTRAINT memberships_scim_id UNIQUE (org_id, scim_id);
 
 CREATE TABLE magic_links (
   sha256      bytea PRIMARY KEY CHECK (length(sha256) = 32),

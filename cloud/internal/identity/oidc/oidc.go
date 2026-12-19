@@ -35,23 +35,22 @@ type Identity struct {
 
 // Errors. Callers answer 401 for all of them and never echo details.
 var (
-	ErrDiscovery     = errors.New("oidc: provider discovery failed")
-	ErrExchange      = errors.New("oidc: code exchange failed")
-	ErrToken         = errors.New("oidc: id token invalid") // issuer, audience, expiry, signature
-	ErrNonce         = errors.New("oidc: nonce mismatch")
-	ErrEmail         = errors.New("oidc: no verified email")
-	ErrNoIDToken     = errors.New("oidc: no id_token in token response")
-	ErrNotHTTPS      = errors.New("oidc: issuer must be https")
-	providerCacheTTL = time.Hour
+	ErrDiscovery = errors.New("oidc: provider discovery failed")
+	ErrExchange  = errors.New("oidc: code exchange failed")
+	ErrToken     = errors.New("oidc: id token invalid") // issuer, audience, expiry, signature
+	ErrNonce     = errors.New("oidc: nonce mismatch")
+	ErrEmail     = errors.New("oidc: no verified email")
+	ErrNoIDToken = errors.New("oidc: no id_token in token response")
+	ErrNotHTTPS  = errors.New("oidc: issuer must be https")
 )
+
+const providerCacheTTL = time.Hour
 
 // RP is a relying party for any number of connections. Providers (discovery
 // documents and JWKS) are cached per issuer.
 type RP struct {
 	client *http.Client
-	// AllowHTTP permits http issuers (tests only).
-	AllowHTTP bool
-	now       func() time.Time
+	now    func() time.Time
 
 	mu        sync.Mutex
 	providers map[string]cached
@@ -74,7 +73,7 @@ func (rp *RP) ctx(ctx context.Context) context.Context {
 // Provider returns the discovered provider for issuer. Discovery checks that
 // the document's issuer equals issuer exactly.
 func (rp *RP) Provider(ctx context.Context, issuer string) (*gooidc.Provider, error) {
-	if !rp.AllowHTTP && !strings.HasPrefix(issuer, "https://") {
+	if !strings.HasPrefix(issuer, "https://") {
 		return nil, ErrNotHTTPS
 	}
 	rp.mu.Lock()

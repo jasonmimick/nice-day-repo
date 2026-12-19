@@ -57,7 +57,7 @@ func NewOIDC(clientID, clientSecret string) *OIDC {
 	mux.HandleFunc("GET /.well-known/openid-configuration", o.discovery)
 	mux.HandleFunc("GET /jwks", o.jwks)
 	mux.HandleFunc("POST /token", o.token)
-	o.Server = httptest.NewServer(mux)
+	o.Server = httptest.NewTLSServer(mux)
 	return o
 }
 

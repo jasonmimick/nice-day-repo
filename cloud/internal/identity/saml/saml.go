@@ -38,11 +38,11 @@ type Identity struct {
 
 // Errors. Callers answer 401 for all of them and never echo details.
 var (
-	ErrMetadata         = errors.New("saml: invalid IdP metadata")
-	ErrMalformed        = errors.New("saml: malformed response")
-	ErrInvalid          = errors.New("saml: response rejected") // signature, audience, recipient, time, issuer, replay
+	ErrMetadata          = errors.New("saml: invalid IdP metadata")
+	ErrMalformed         = errors.New("saml: malformed response")
+	ErrInvalid           = errors.New("saml: response rejected") // signature, audience, recipient, time, issuer, replay
 	ErrUnsignedAssertion = errors.New("saml: assertion is not signed")
-	ErrNoEmail          = errors.New("saml: no email in assertion")
+	ErrNoEmail           = errors.New("saml: no email in assertion")
 )
 
 // EntityID returns the SP entity ID (= metadata URL) for a connection.

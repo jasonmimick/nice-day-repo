@@ -20,8 +20,7 @@ func setup(t *testing.T) (*testidp.OIDC, *RP, Connection) {
 	t.Helper()
 	idp := testidp.NewOIDC("client-1", "secret-1")
 	t.Cleanup(idp.Server.Close)
-	rp := New(http.DefaultClient)
-	rp.AllowHTTP = true
+	rp := New(idp.Server.Client())
 	c := Connection{Issuer: idp.Issuer(), ClientID: "client-1", ClientSecret: redact.Secret("secret-1"),
 		RedirectURL: "https://app.test/auth/oidc/x/callback"}
 	return idp, rp, c
