@@ -4,9 +4,13 @@
 # The plugin does not install niceday. If it is missing, this explains how on
 # stderr (stdout is the MCP channel) and exits 1, so /mcp shows the server failed.
 
-here=$(dirname "$0")
+lib="${CLAUDE_PLUGIN_ROOT:-$(dirname "$0")/..}/scripts/lib.sh"
+if [ ! -f "$lib" ] || [ ! -r "$lib" ]; then
+  echo "niceday plugin: cannot read $lib" >&2
+  exit 1
+fi
 # shellcheck source=./lib.sh
-. "${CLAUDE_PLUGIN_ROOT:-$here/..}/scripts/lib.sh" || exit 1
+. "$lib" || exit 1
 
 dir=${1:-${CLAUDE_PROJECT_DIR:-$PWD}}
 # An unsubstituted placeholder means an old Claude Code; fall back to the env var.

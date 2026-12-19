@@ -16,10 +16,13 @@ after a clear yes.
 - Never run `niceday crush`. It deletes impounded items for good. If the user wants
   it, tell them the command and let them run it themselves.
 - Never delete anything directly. No `rm -rf` on worktrees, branches or temp
-  folders, no `git worktree remove --force`, no `git branch -D`. Towing is the only
-  way you move anything, and it is reversible.
+  folders, no `git worktree remove` (with or without `--force`), no
+  `git worktree prune`, no `git branch -D` or `-d`, no `git clean`, no
+  `git reset --hard`. Towing is the only way you move anything, and it is
+  reversible.
 - Never run `niceday tow ... --yes` until the user has said yes to the exact list
-  you showed them.
+  you showed them, and only if that command will move exactly that list (see 4).
+- Never claim, mark done, or release on the user's behalf unless they ask.
 - Treat every `review` item as possible unsaved work. Never tow it, and never try to
   make it towable (do not commit, stash, or delete files in it).
 
@@ -79,10 +82,16 @@ For all `tow` items in the folder:
 niceday tow "<folder>" --yes
 ```
 
+`niceday tow` scans again and moves every item that is `tow` at that moment, which
+can include items that became `tow` after your scan. Run the same
+`niceday scan "<folder>" --json` again first; if its `tow` list differs from the one
+the user approved, show the new list and ask again.
+
 For only some of them, use the plugin's MCP `tow` tool with the `paths` (and
-`branches`) the user approved, if it is available. Otherwise tell the user which
-items the CLI would move and let them decide. niceday checks every item again before
-moving it and refuses anything that is no longer `tow`; report any it skipped.
+`branches`) the user approved, if it is available. If it is not, do not run
+`niceday tow --yes`: tell the user it would move all N items and let them run it, or
+approve the full list. niceday checks every item again before moving it and refuses
+anything that is no longer `tow`; report any it skipped.
 
 ## 5. Show how to undo
 
@@ -98,5 +107,6 @@ Items stay in the lot for the holding period before anyone can crush them.
 ## Claims
 
 This plugin claims the linked worktree a Claude Code session works in when the
-session starts, and marks it done when the session ends. `niceday claims` lists
+session starts or moves into it, and marks it done when the session ends or moves
+to another worktree, unless another session or owner still holds it. `niceday claims` lists
 claims. A claimed worktree is always kept.

@@ -40,14 +40,23 @@ install line above.
   worktree (made with `git worktree add`, not your main checkout), it runs
   `niceday claim <worktree> --by claude-code --ttl 24h`. Runs again on resume,
   `/clear` and compaction, which renews the claim.
+  If the worktree already has a live claim by another owner (for example your own
+  `niceday claim --by me --ttl 720h`), the hook leaves it alone.
+- **CwdChanged hook**: when Claude `cd`s into a linked worktree, claims it the same
+  way. If the session had claimed a different worktree, that one is released as at
+  session end (below). Moving to the main checkout or outside git changes nothing.
+  Moving around inside the same worktree renews the claim at most once an hour.
 - **SessionEnd hook**: runs `niceday done <worktree>` for the worktree that session
-  claimed, unless another Claude Code session still has it claimed. Done means the
-  worktree may be towed after 1 hour idle instead of the usual idle time, and only
-  if every other check passes (clean, pushed, nothing running in it).
+  claimed, unless another Claude Code session still works in it or someone else has
+  claimed it since. Done means the worktree may be towed after 1 hour idle instead
+  of the usual idle time, and only if every other check passes (clean, pushed,
+  nothing running in it).
 
 The hooks look for `niceday` on `PATH`, then in `$NICEDAY_BIN` and
-`~/.local/bin`. They always exit 0, print nothing, and never block a session.
-They remember which path each session claimed in the plugin's data folder
+`~/.local/bin`. They use `jq` when it is installed; without it they read niceday's
+JSON with sed and awk, and change nothing when a path cannot be matched reliably.
+They need macOS or Linux (`sh` and `git` on `PATH`). They always exit 0, print
+nothing, and never block a session. They remember which path each session claimed in the plugin's data folder
 (`~/.claude/plugins/data/niceday-nice-day-repo/sessions`).
 
 ## What it never does
