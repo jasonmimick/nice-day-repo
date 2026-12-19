@@ -1,0 +1,133 @@
+# Nice Day Cloud for evaluation on one machine: `docker compose up -d`.
+#
+#   setup token:  docker compose run --rm --entrypoint cat secrets /app/niceday-setup-token
+#   console:      http://localhost:8080/setup
+#
+# Not for production: one Postgres container, no backups, no TLS, bound to
+# localhost only. The app never connects as a superuser: `secrets` generates
+# random passwords, Postgres creates a non-superuser owner (niceday_owner,
+# CREATEROLE), `migrate` runs as that owner and creates the api, worker and
+# retention logins, and the app connects with those (docs/ARCHITECTURE.md).
+#
+# Build from source instead of pulling: from cloud/, run
+#   docker compose -f deploy/compose/compose.yaml up -d --build
+name: niceday-cloud
+
+x-app: &app
+  image: ghcr.io/jasonmimick/niceday-cloud:${NICEDAY_VERSION:-latest}
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - app-secrets:/run/secrets:ro
+    - app-data:/var/lib/niceday
+  environment: &app-env
+    NICEDAY_CLOUD: local
+    NICEDAY_CELL: self
+    NICEDAY_SECRETS_DIR: /run/secrets
+    NICEDAY_API_DB_SECRET: niceday-db-api
+    NICEDAY_WORKER_DB_SECRET: niceday-db-worker
+    NICEDAY_RETENTION_DB_SECRET: niceday-db-retention
+    NICEDAY_SETUP_TOKEN_SECRET: niceday-setup-token
+    NICEDAY_AUDIT_BUCKET: audit
+
+services:
+  # Generates every password once into volumes; later runs keep them. The owner
+  # URL goes only to migrate-secrets, so the long-running app cannot read it.
+  secrets:
+    image: postgres:16-alpine
+    restart: "no"
+    network_mode: none
+    volumes:
+      - pg-secrets:/pg
+      - app-secrets:/app
+      - migrate-secrets:/mig
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        gen() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+        put() { [ -s "$$1" ] || { umask 077; printf '%s' "$$2" > "$$1"; }; }
+        put /pg/superuser-password "$$(gen)"
+        put /pg/owner-password "$$(gen)"
+        for r in api worker retention; do put /app/.pw-$$r "$$(gen)"; done
+        url() { printf 'postgres://%s:%s@db:5432/niceday?sslmode=disable' "$$1" "$$2"; }
+        put /mig/niceday-db-owner "$$(url niceday_owner "$$(cat /pg/owner-password)")"
+        rm -f /app/niceday-db-owner
+        for r in api worker retention; do
+          put /app/niceday-db-$$r "$$(url niceday_$${r}_login "$$(cat /app/.pw-$$r)")"
+          put /mig/niceday-db-$$r "$$(cat /app/niceday-db-$$r)"
+        done
+        put /app/niceday-setup-token "$$(gen)"
+        chown -R 70:70 /pg && chmod 400 /pg/*
+        chown -R 65532:65532 /app /mig && chmod 400 /app/* /app/.pw-* /mig/*
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on:
+      secrets: { condition: service_completed_successfully }
+    environment:
+      POSTGRES_PASSWORD_FILE: /pg-secrets/superuser-password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - pg-secrets:/pg-secrets:ro
+      - pg-data:/var/lib/postgresql/data
+    configs:
+      - source: init-owner
+        target: /docker-entrypoint-initdb.d/10-owner.sh
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["migrate", "up"]
+    volumes:
+      - migrate-secrets:/run/secrets:ro
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      <<: *app-env
+      NICEDAY_DB_SECRET: niceday-db-owner
+
+  app:
+    <<: *app
+    restart: unless-stopped
+    command: ["all"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    ports:
+      - "127.0.0.1:${NICEDAY_PORT:-8080}:8080"
+    environment:
+      <<: *app-env
+      NICEDAY_DB_SECRET: niceday-db-api
+      NICEDAY_ADDR: ":8080"
+      NICEDAY_PUBLIC_URL: http://localhost:${NICEDAY_PORT:-8080}
+      NICEDAY_INGEST_URL: http://localhost:${NICEDAY_PORT:-8080}
+
+configs:
+  init-owner:
+    content: |
+      #!/bin/sh
+      # Non-superuser owner for migrations (D-05). Runs once, on an empty data dir.
+      set -eu
+      psql -v ON_ERROR_STOP=1 --username "$$POSTGRES_USER" --dbname postgres \
+        -v pw="$$(cat /pg-secrets/owner-password)" <<'SQL'
+      CREATE ROLE niceday_owner LOGIN CREATEROLE PASSWORD :'pw';
+      CREATE DATABASE niceday OWNER niceday_owner;
+      REVOKE ALL ON DATABASE niceday FROM PUBLIC;
+      SQL
+
+volumes:
+  pg-data:
+  pg-secrets:
+  app-secrets:
+  migrate-secrets:
+  app-data:

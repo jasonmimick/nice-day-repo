@@ -1,0 +1,8 @@
+.git
+bin/
+web/node_modules/
+web/dist/
+infra/**/.terraform/
+*.tfstate*
+.env
+.env.*

@@ -1,0 +1,1012 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.38.33.27573",
+      "templateHash": "12346307990717034836"
+    },
+    "description": "Nice Day Cloud: fleet console for niceday nodes"
+  },
+  "parameters": {
+    "adminEmail": {
+      "type": "string",
+      "metadata": {
+        "description": "Owner account created at first setup."
+      }
+    },
+    "size": {
+      "type": "string",
+      "defaultValue": "small",
+      "allowedValues": [
+        "small",
+        "medium",
+        "large"
+      ],
+      "metadata": {
+        "description": "small (~200 nodes), medium (~2,000, zone-redundant database), large (~20,000)."
+      }
+    },
+    "imageTag": {
+      "type": "string",
+      "defaultValue": "latest",
+      "metadata": {
+        "description": "Image tag to run."
+      }
+    },
+    "imageRepository": {
+      "type": "string",
+      "defaultValue": "ghcr.io/jasonmimick/niceday-cloud",
+      "metadata": {
+        "description": "Container image repository (public, multi-arch)."
+      }
+    },
+    "name": {
+      "type": "string",
+      "defaultValue": "niceday",
+      "minLength": 3,
+      "maxLength": 11,
+      "metadata": {
+        "description": "Resource name prefix: lowercase letters and digits, 3-11 characters."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Region for every resource."
+      }
+    },
+    "ownerPassword": {
+      "type": "securestring",
+      "defaultValue": "[format('Nd-{0}', replace(newGuid(), '-', ''))]"
+    },
+    "deployTime": {
+      "type": "string",
+      "defaultValue": "[utcNow()]",
+      "metadata": {
+        "description": "Leave as is: makes migrate (idempotent) and the secret check run on every deployment."
+      }
+    }
+  },
+  "variables": {
+    "sizes": {
+      "small": {
+        "pgSku": "Standard_B1ms",
+        "pgTier": "Burstable",
+        "ha": "Disabled",
+        "storageGb": 32,
+        "cpu": "0.25",
+        "memory": "0.5Gi",
+        "minWeb": 0,
+        "maxWeb": 3,
+        "backups": 7
+      },
+      "medium": {
+        "pgSku": "Standard_D2ds_v5",
+        "pgTier": "GeneralPurpose",
+        "ha": "ZoneRedundant",
+        "storageGb": 64,
+        "cpu": "0.5",
+        "memory": "1Gi",
+        "minWeb": 1,
+        "maxWeb": 10,
+        "backups": 14
+      },
+      "large": {
+        "pgSku": "Standard_D4ds_v5",
+        "pgTier": "GeneralPurpose",
+        "ha": "ZoneRedundant",
+        "storageGb": 128,
+        "cpu": "1.0",
+        "memory": "2Gi",
+        "minWeb": 2,
+        "maxWeb": 20,
+        "backups": 35
+      }
+    },
+    "s": "[variables('sizes')[parameters('size')]]",
+    "suffix": "[uniqueString(resourceGroup().id, parameters('name'))]",
+    "image": "[format('{0}:{1}', parameters('imageRepository'), parameters('imageTag'))]",
+    "roles": [
+      "api",
+      "ingest",
+      "worker",
+      "migrate",
+      "retention"
+    ],
+    "topics": [
+      "audit-export",
+      "siem",
+      "billing",
+      "email"
+    ],
+    "rKvSecretsUser": "4633458b-17de-408a-b874-0445c86b69e6",
+    "rKvCryptoUser": "12338af0-0e69-4776-bea7-57ae8d297424",
+    "rSbSender": "69a216fc-b8fb-44d8-bc22-1f3c2cd27a39",
+    "rSbReceiver": "4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0",
+    "rBlobContributor": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+    "rKvSecretsOfficer": "b86a8fe4-44ce-4948-aee5-eccb2c155cd7",
+    "appRoles": [
+      "api",
+      "ingest",
+      "worker"
+    ]
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "apiVersion": "2023-09-01",
+      "name": "[format('{0}-logs-{1}', parameters('name'), variables('suffix'))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "name": "PerGB2018"
+        },
+        "retentionInDays": 30
+      }
+    },
+    {
+      "copy": {
+        "name": "ids",
+        "count": "[length(variables('roles'))]"
+      },
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[format('{0}-{1}', parameters('name'), variables('roles')[copyIndex()])]",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2024-01-01",
+      "name": "[format('{0}-vnet', parameters('name'))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.41.0.0/16"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "apps",
+            "properties": {
+              "addressPrefix": "10.41.0.0/23",
+              "delegations": [
+                {
+                  "name": "apps",
+                  "properties": {
+                    "serviceName": "Microsoft.App/environments"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "db",
+            "properties": {
+              "addressPrefix": "10.41.4.0/24",
+              "delegations": [
+                {
+                  "name": "db",
+                  "properties": {
+                    "serviceName": "Microsoft.DBforPostgreSQL/flexibleServers"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones",
+      "apiVersion": "2020-06-01",
+      "name": "[format('{0}-{1}.private.postgres.database.azure.com', parameters('name'), variables('suffix'))]",
+      "location": "global"
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+      "apiVersion": "2020-06-01",
+      "name": "[format('{0}/{1}', format('{0}-{1}.private.postgres.database.azure.com', parameters('name'), variables('suffix')), 'vnet')]",
+      "location": "global",
+      "properties": {
+        "registrationEnabled": false,
+        "virtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('name')))]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', format('{0}-{1}.private.postgres.database.azure.com', parameters('name'), variables('suffix')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('name')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers",
+      "apiVersion": "2024-08-01",
+      "name": "[format('{0}-pg-{1}', parameters('name'), variables('suffix'))]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "[variables('s').pgSku]",
+        "tier": "[variables('s').pgTier]"
+      },
+      "properties": {
+        "version": "16",
+        "administratorLogin": "niceday_owner",
+        "administratorLoginPassword": "[parameters('ownerPassword')]",
+        "storage": {
+          "storageSizeGB": "[variables('s').storageGb]",
+          "autoGrow": "Enabled"
+        },
+        "backup": {
+          "backupRetentionDays": "[variables('s').backups]",
+          "geoRedundantBackup": "Disabled"
+        },
+        "highAvailability": {
+          "mode": "[variables('s').ha]"
+        },
+        "network": {
+          "delegatedSubnetResourceId": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('name'))), '2024-01-01').subnets[1].id]",
+          "privateDnsZoneArmResourceId": "[resourceId('Microsoft.Network/privateDnsZones', format('{0}-{1}.private.postgres.database.azure.com', parameters('name'), variables('suffix')))]",
+          "publicNetworkAccess": "Disabled"
+        },
+        "authConfig": {
+          "passwordAuth": "Enabled",
+          "activeDirectoryAuth": "Disabled"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', format('{0}-{1}.private.postgres.database.azure.com', parameters('name'), variables('suffix')))]",
+        "[resourceId('Microsoft.Network/privateDnsZones/virtualNetworkLinks', format('{0}-{1}.private.postgres.database.azure.com', parameters('name'), variables('suffix')), 'vnet')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('name')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/databases",
+      "apiVersion": "2024-08-01",
+      "name": "[format('{0}/{1}', format('{0}-pg-{1}', parameters('name'), variables('suffix')), 'niceday')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('{0}-pg-{1}', parameters('name'), variables('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/configurations",
+      "apiVersion": "2024-08-01",
+      "name": "[format('{0}/{1}', format('{0}-pg-{1}', parameters('name'), variables('suffix')), 'log_connections')]",
+      "properties": {
+        "value": "on",
+        "source": "user-override"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('{0}-pg-{1}', parameters('name'), variables('suffix')))]",
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers/databases', format('{0}-pg-{1}', parameters('name'), variables('suffix')), 'niceday')]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2023-07-01",
+      "name": "[take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "tenantId": "[subscription().tenantId]",
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "enableRbacAuthorization": true,
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": 90,
+        "enablePurgeProtection": true,
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/keys",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell')]",
+      "properties": {
+        "kty": "RSA",
+        "keySize": 3072,
+        "keyOps": [
+          "wrapKey",
+          "unwrapKey"
+        ],
+        "rotationPolicy": {
+          "attributes": {
+            "expiryTime": "P2Y"
+          },
+          "lifetimeActions": [
+            {
+              "trigger": {
+                "timeAfterCreate": "P1Y"
+              },
+              "action": {
+                "type": "rotate"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-owner')]",
+      "properties": {
+        "value": "[format('postgres://niceday_owner:{0}{1}', parameters('ownerPassword'), format('@{0}:5432/niceday?sslmode=verify-full', reference(resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('{0}-pg-{1}', parameters('name'), variables('suffix'))), '2024-08-01').fullyQualifiedDomainName))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]",
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('{0}-pg-{1}', parameters('name'), variables('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[format('{0}-secrets-writer', parameters('name'))]",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)), 'secrets-writer', variables('rKvSecretsOfficer'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-secrets-writer', parameters('name'))), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsOfficer'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-secrets-writer', parameters('name')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deploymentScripts",
+      "apiVersion": "2023-08-01",
+      "name": "[format('{0}-ensure-secrets', parameters('name'))]",
+      "location": "[parameters('location')]",
+      "kind": "AzureCLI",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-secrets-writer', parameters('name'))))]": {}
+        }
+      },
+      "properties": {
+        "azCliVersion": "2.63.0",
+        "retentionInterval": "PT1H",
+        "cleanupPreference": "Always",
+        "timeout": "PT20M",
+        "forceUpdateTag": "[parameters('deployTime')]",
+        "environmentVariables": [
+          {
+            "name": "KV",
+            "value": "[take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)]"
+          },
+          {
+            "name": "PGHOST",
+            "value": "[reference(resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('{0}-pg-{1}', parameters('name'), variables('suffix'))), '2024-08-01').fullyQualifiedDomainName]"
+          }
+        ],
+        "scriptContent": "      set -eu\n      umask 077\n      gen() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'; }\n      # 0 = exists, 1 = absent. Retries while the role assignment propagates.\n      exists() {\n        i=0\n        while :; do\n          if err=$(az keyvault secret show --vault-name \"$KV\" -n \"$1\" --query id -o tsv 2>&1 >/dev/null); then return 0; fi\n          case \"$err\" in *SecretNotFound*|*\"was not found\"*) return 1 ;; esac\n          i=$((i + 1))\n          [ \"$i\" -lt 30 ] || { echo \"cannot read Key Vault secret $1\" >&2; exit 1; }\n          sleep 10\n        done\n      }\n      put() { # name, value on stdin\n        f=$(mktemp)\n        cat > \"$f\"\n        az keyvault secret set --vault-name \"$KV\" -n \"$1\" --file \"$f\" --encoding utf-8 -o none\n        rm -f \"$f\"\n        echo \"created $1\"\n      }\n      url() { printf 'postgres://%s:Nd%s@%s:5432/niceday?sslmode=verify-full' \"$1\" \"$(gen)\" \"$PGHOST\"; }\n      exists db-api || url niceday_api_login | put db-api\n      exists db-worker || url niceday_worker_login | put db-worker\n      exists db-retention || url niceday_retention_login | put db-retention\n      exists setup-token || gen | put setup-token\n    "
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]",
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', format('{0}-pg-{1}', parameters('name'), variables('suffix')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)), 'secrets-writer', variables('rKvSecretsOfficer')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-secrets-writer', parameters('name')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api'), 'api', variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[0])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-ensure-secrets', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[0]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'setup-token')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'setup-token'), 'api', variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[0])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-ensure-secrets', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[0]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api'), 'ingest', variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[1])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-ensure-secrets', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[1]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-worker')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-worker'), 'worker', variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-ensure-secrets', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-retention')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-retention'), 'retention', variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[4])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-ensure-secrets', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[4]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-owner')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-owner'), 'migrate', variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[3])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[3]))]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-owner')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api'), 'migrate', variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[3])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-ensure-secrets', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[3]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-worker')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-worker'), 'migrate', variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[3])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-ensure-secrets', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[3]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-retention')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-retention'), 'migrate', variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[3])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-ensure-secrets', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[3]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/secrets/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'setup-token')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'setup-token'), deployer().objectId, variables('rKvSecretsUser'))]",
+      "properties": {
+        "principalId": "[deployer().objectId]",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvSecretsUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-ensure-secrets', parameters('name')))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/keys/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/keys', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell'), 'api', variables('rKvCryptoUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[0])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvCryptoUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults/keys', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell')]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[0]))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}/keys/{1}', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell')]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/keys', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell'), 'worker', variables('rKvCryptoUser'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rKvCryptoUser'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults/keys', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell')]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2]))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces",
+      "apiVersion": "2024-01-01",
+      "name": "[format('{0}-sb-{1}', parameters('name'), variables('suffix'))]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Basic",
+        "tier": "Basic"
+      },
+      "properties": {
+        "disableLocalAuth": true,
+        "minimumTlsVersion": "1.2"
+      }
+    },
+    {
+      "copy": {
+        "name": "queues",
+        "count": "[length(variables('topics'))]"
+      },
+      "type": "Microsoft.ServiceBus/namespaces/queues",
+      "apiVersion": "2024-01-01",
+      "name": "[format('{0}/{1}', format('{0}-sb-{1}', parameters('name'), variables('suffix')), format('{0}-{1}', parameters('name'), variables('topics')[copyIndex()]))]",
+      "properties": {
+        "lockDuration": "PT2M",
+        "maxDeliveryCount": 5,
+        "deadLetteringOnMessageExpiration": true,
+        "defaultMessageTimeToLive": "P14D"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.ServiceBus/namespaces/{0}', format('{0}-sb-{1}', parameters('name'), variables('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix'))), 'api', variables('rSbSender'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[0])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rSbSender'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[0]))]",
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.ServiceBus/namespaces/{0}', format('{0}-sb-{1}', parameters('name'), variables('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix'))), 'worker', variables('rSbSender'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rSbSender'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2]))]",
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.ServiceBus/namespaces/{0}', format('{0}-sb-{1}', parameters('name'), variables('suffix')))]",
+      "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix'))), 'worker', variables('rSbReceiver'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rSbReceiver'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2]))]",
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-05-01",
+      "name": "[take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24)]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard_ZRS"
+      },
+      "kind": "StorageV2",
+      "properties": {
+        "minimumTlsVersion": "TLS1_2",
+        "supportsHttpsTrafficOnly": true,
+        "allowBlobPublicAccess": false,
+        "allowSharedKeyAccess": false,
+        "defaultToOAuthAuthentication": true,
+        "immutableStorageWithVersioning": {
+          "enabled": true
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default')]",
+      "properties": {
+        "isVersioningEnabled": true,
+        "deleteRetentionPolicy": {
+          "enabled": true,
+          "days": 30
+        },
+        "containerDeleteRetentionPolicy": {
+          "enabled": true,
+          "days": 30
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}/{2}', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default', 'audit')]",
+      "properties": {
+        "publicAccess": "None",
+        "immutableStorageWithVersioning": {
+          "enabled": true
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.Storage/storageAccounts/{0}/blobServices/{1}/containers/{2}', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default', 'audit')]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default', 'audit'), 'worker', variables('rBlobContributor'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2])), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('rBlobContributor'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default', 'audit')]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[2]))]"
+      ]
+    },
+    {
+      "type": "Microsoft.App/managedEnvironments",
+      "apiVersion": "2024-03-01",
+      "name": "[format('{0}-env', parameters('name'))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "appLogsConfiguration": {
+          "destination": "log-analytics",
+          "logAnalyticsConfiguration": {
+            "customerId": "[reference(resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs-{1}', parameters('name'), variables('suffix'))), '2023-09-01').customerId]",
+            "sharedKey": "[listKeys(resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs-{1}', parameters('name'), variables('suffix'))), '2023-09-01').primarySharedKey]"
+          }
+        },
+        "vnetConfiguration": {
+          "infrastructureSubnetId": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('name'))), '2024-01-01').subnets[0].id]",
+          "internal": false
+        },
+        "workloadProfiles": [
+          {
+            "name": "Consumption",
+            "workloadProfileType": "Consumption"
+          }
+        ],
+        "zoneRedundant": "[not(equals(parameters('size'), 'small'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs-{1}', parameters('name'), variables('suffix')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('name')))]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "jobs",
+        "count": "[length(createArray('migrate', 'retention'))]"
+      },
+      "type": "Microsoft.App/jobs",
+      "apiVersion": "2024-03-01",
+      "name": "[format('{0}-{1}', parameters('name'), createArray('migrate', 'retention')[copyIndex()])]",
+      "location": "[parameters('location')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[add(copyIndex(), 3)])))]": {}
+        }
+      },
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name')))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "triggerType": "[if(equals(createArray('migrate', 'retention')[copyIndex()], 'migrate'), 'Manual', 'Schedule')]",
+          "manualTriggerConfig": "[if(equals(createArray('migrate', 'retention')[copyIndex()], 'migrate'), createObject('parallelism', 1, 'replicaCompletionCount', 1), null())]",
+          "scheduleTriggerConfig": "[if(equals(createArray('migrate', 'retention')[copyIndex()], 'retention'), createObject('cronExpression', '17 3 * * *', 'parallelism', 1, 'replicaCompletionCount', 1), null())]",
+          "replicaTimeout": 900,
+          "replicaRetryLimit": 1
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "app",
+              "image": "[variables('image')]",
+              "args": "[if(equals(createArray('migrate', 'retention')[copyIndex()], 'migrate'), createArray('migrate', 'up'), createArray('retention'))]",
+              "resources": {
+                "cpu": "[json('0.25')]",
+                "memory": "0.5Gi"
+              },
+              "env": "[concat(createArray(createObject('name', 'NICEDAY_CLOUD', 'value', 'azure'), createObject('name', 'NICEDAY_CELL', 'value', 'self'), createObject('name', 'NICEDAY_ADDR', 'value', ':8080'), createObject('name', 'NICEDAY_AZURE_KEY_VAULT_URL', 'value', reference(resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)), '2023-07-01').vaultUri)), createObject('api', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-api'), createObject('name', 'NICEDAY_SETUP_TOKEN_SECRET', 'value', 'setup-token'), createObject('name', 'NICEDAY_KMS_KEY', 'value', format('{0}keys/cell', reference(resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)), '2023-07-01').vaultUri)), createObject('name', 'NICEDAY_AZURE_SERVICEBUS_NAMESPACE', 'value', format('{0}.servicebus.windows.net', format('{0}-sb-{1}', parameters('name'), variables('suffix')))), createObject('name', 'NICEDAY_QUEUE_PREFIX', 'value', format('{0}-', parameters('name'))), createObject('name', 'NICEDAY_ADMIN_EMAIL', 'value', parameters('adminEmail')), createObject('name', 'NICEDAY_PUBLIC_URL', 'value', format('https://{0}-api.{1}', parameters('name'), reference(resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name'))), '2024-03-01').defaultDomain)), createObject('name', 'NICEDAY_INGEST_URL', 'value', format('https://{0}-ingest.{1}', parameters('name'), reference(resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name'))), '2024-03-01').defaultDomain)), createObject('name', 'NICEDAY_CLIENT_IP_HEADER', 'value', 'X-Forwarded-For')), 'ingest', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-api'), createObject('name', 'NICEDAY_CLIENT_IP_HEADER', 'value', 'X-Forwarded-For')), 'worker', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-worker'), createObject('name', 'NICEDAY_KMS_KEY', 'value', format('{0}keys/cell', reference(resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)), '2023-07-01').vaultUri)), createObject('name', 'NICEDAY_AZURE_STORAGE_ACCOUNT', 'value', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24)), createObject('name', 'NICEDAY_AUDIT_BUCKET', 'value', 'audit'), createObject('name', 'NICEDAY_AZURE_SERVICEBUS_NAMESPACE', 'value', format('{0}.servicebus.windows.net', format('{0}-sb-{1}', parameters('name'), variables('suffix')))), createObject('name', 'NICEDAY_QUEUE_PREFIX', 'value', format('{0}-', parameters('name')))), 'migrate', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-owner'), createObject('name', 'NICEDAY_API_DB_SECRET', 'value', 'db-api'), createObject('name', 'NICEDAY_WORKER_DB_SECRET', 'value', 'db-worker'), createObject('name', 'NICEDAY_RETENTION_DB_SECRET', 'value', 'db-retention')), 'retention', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-retention')))[createArray('migrate', 'retention')[copyIndex()]], createArray(createObject('name', 'AZURE_CLIENT_ID', 'value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[add(copyIndex(), 3)])), '2023-01-31').clientId)))]"
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24))]",
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default', 'audit')]",
+        "[resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[add(copyIndex(), 3)]))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[add(copyIndex(), 3)]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]",
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers/databases', format('{0}-pg-{1}', parameters('name'), variables('suffix')), 'niceday')]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api'), 'migrate', variables('rKvSecretsUser')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-owner'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-owner'), 'migrate', variables('rKvSecretsUser')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-retention'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-retention'), 'migrate', variables('rKvSecretsUser')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-worker'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-worker'), 'migrate', variables('rKvSecretsUser')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-retention'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-retention'), 'retention', variables('rKvSecretsUser')))]",
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix')))]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-owner')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[format('{0}-migrate-runner', parameters('name'))]",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleDefinitions",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('name'), 'niceday-migrate-runner')]",
+      "properties": {
+        "roleName": "[format('Nice Day migrate runner ({0}/{1})', resourceGroup().name, parameters('name'))]",
+        "description": "Start a Container Apps job and read its executions.",
+        "type": "CustomRole",
+        "assignableScopes": [
+          "[resourceGroup().id]"
+        ],
+        "permissions": [
+          {
+            "actions": [
+              "Microsoft.App/jobs/read",
+              "Microsoft.App/jobs/*/read",
+              "Microsoft.App/jobs/start/action"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.App/jobs/{0}', format('{0}-{1}', parameters('name'), createArray('migrate', 'retention')[0]))]",
+      "name": "[guid(resourceId('Microsoft.App/jobs', format('{0}-{1}', parameters('name'), createArray('migrate', 'retention')[0])), 'runner', resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, parameters('name'), 'niceday-migrate-runner')))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-migrate-runner', parameters('name'))), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, parameters('name'), 'niceday-migrate-runner'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.App/jobs', format('{0}-{1}', parameters('name'), createArray('migrate', 'retention')[0]))]",
+        "[resourceId('Microsoft.App/jobs', format('{0}-{1}', parameters('name'), createArray('migrate', 'retention')[0]))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-migrate-runner', parameters('name')))]",
+        "[resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, parameters('name'), 'niceday-migrate-runner'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deploymentScripts",
+      "apiVersion": "2023-08-01",
+      "name": "[format('{0}-migrate-run', parameters('name'))]",
+      "location": "[parameters('location')]",
+      "kind": "AzureCLI",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-migrate-runner', parameters('name'))))]": {}
+        }
+      },
+      "properties": {
+        "azCliVersion": "2.63.0",
+        "retentionInterval": "PT1H",
+        "cleanupPreference": "Always",
+        "timeout": "PT30M",
+        "forceUpdateTag": "[parameters('deployTime')]",
+        "environmentVariables": [
+          {
+            "name": "JOB",
+            "value": "[format('{0}-{1}', parameters('name'), createArray('migrate', 'retention')[0])]"
+          },
+          {
+            "name": "RG",
+            "value": "[resourceGroup().name]"
+          }
+        ],
+        "scriptContent": "      set -eu\n      exe=$(az containerapp job start -n \"$JOB\" -g \"$RG\" --query name -o tsv)\n      for i in $(seq 1 90); do\n        st=$(az containerapp job execution show -n \"$JOB\" -g \"$RG\" --job-execution-name \"$exe\" --query properties.status -o tsv)\n        case \"$st\" in\n          Succeeded) echo \"migrate ok\"; exit 0 ;;\n          Failed|Stopped|Degraded) echo \"migrate $st: see the job's logs in Log Analytics\" >&2; exit 1 ;;\n        esac\n        sleep 10\n      done\n      echo \"migrate did not finish in 15 minutes\" >&2; exit 1\n    "
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.App/jobs', format('{0}-{1}', parameters('name'), createArray('migrate', 'retention')[0]))]",
+        "[extensionResourceId(resourceId('Microsoft.App/jobs', format('{0}-{1}', parameters('name'), createArray('migrate', 'retention')[copyIndex()])), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.App/jobs', format('{0}-{1}', parameters('name'), createArray('migrate', 'retention')[0])), 'runner', resourceId('Microsoft.Authorization/roleDefinitions', guid(resourceGroup().id, parameters('name'), 'niceday-migrate-runner'))))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-migrate-runner', parameters('name')))]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "apps",
+        "count": "[length(variables('appRoles'))]"
+      },
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2024-03-01",
+      "name": "[format('{0}-{1}', parameters('name'), variables('appRoles')[copyIndex()])]",
+      "location": "[parameters('location')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[copyIndex()])))]": {}
+        }
+      },
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name')))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": "[if(equals(variables('appRoles')[copyIndex()], 'worker'), null(), createObject('external', true(), 'targetPort', 8080, 'transport', 'http', 'allowInsecure', false()))]"
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "app",
+              "image": "[variables('image')]",
+              "args": [
+                "[variables('appRoles')[copyIndex()]]"
+              ],
+              "resources": {
+                "cpu": "[json(variables('s').cpu)]",
+                "memory": "[variables('s').memory]"
+              },
+              "env": "[concat(createArray(createObject('name', 'NICEDAY_CLOUD', 'value', 'azure'), createObject('name', 'NICEDAY_CELL', 'value', 'self'), createObject('name', 'NICEDAY_ADDR', 'value', ':8080'), createObject('name', 'NICEDAY_AZURE_KEY_VAULT_URL', 'value', reference(resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)), '2023-07-01').vaultUri)), createObject('api', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-api'), createObject('name', 'NICEDAY_SETUP_TOKEN_SECRET', 'value', 'setup-token'), createObject('name', 'NICEDAY_KMS_KEY', 'value', format('{0}keys/cell', reference(resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)), '2023-07-01').vaultUri)), createObject('name', 'NICEDAY_AZURE_SERVICEBUS_NAMESPACE', 'value', format('{0}.servicebus.windows.net', format('{0}-sb-{1}', parameters('name'), variables('suffix')))), createObject('name', 'NICEDAY_QUEUE_PREFIX', 'value', format('{0}-', parameters('name'))), createObject('name', 'NICEDAY_ADMIN_EMAIL', 'value', parameters('adminEmail')), createObject('name', 'NICEDAY_PUBLIC_URL', 'value', format('https://{0}-api.{1}', parameters('name'), reference(resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name'))), '2024-03-01').defaultDomain)), createObject('name', 'NICEDAY_INGEST_URL', 'value', format('https://{0}-ingest.{1}', parameters('name'), reference(resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name'))), '2024-03-01').defaultDomain)), createObject('name', 'NICEDAY_CLIENT_IP_HEADER', 'value', 'X-Forwarded-For')), 'ingest', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-api'), createObject('name', 'NICEDAY_CLIENT_IP_HEADER', 'value', 'X-Forwarded-For')), 'worker', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-worker'), createObject('name', 'NICEDAY_KMS_KEY', 'value', format('{0}keys/cell', reference(resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24)), '2023-07-01').vaultUri)), createObject('name', 'NICEDAY_AZURE_STORAGE_ACCOUNT', 'value', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24)), createObject('name', 'NICEDAY_AUDIT_BUCKET', 'value', 'audit'), createObject('name', 'NICEDAY_AZURE_SERVICEBUS_NAMESPACE', 'value', format('{0}.servicebus.windows.net', format('{0}-sb-{1}', parameters('name'), variables('suffix')))), createObject('name', 'NICEDAY_QUEUE_PREFIX', 'value', format('{0}-', parameters('name')))), 'migrate', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-owner'), createObject('name', 'NICEDAY_API_DB_SECRET', 'value', 'db-api'), createObject('name', 'NICEDAY_WORKER_DB_SECRET', 'value', 'db-worker'), createObject('name', 'NICEDAY_RETENTION_DB_SECRET', 'value', 'db-retention')), 'retention', createArray(createObject('name', 'NICEDAY_DB_SECRET', 'value', 'db-retention')))[variables('appRoles')[copyIndex()]], createArray(createObject('name', 'AZURE_CLIENT_ID', 'value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[copyIndex()])), '2023-01-31').clientId)))]",
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/healthz",
+                    "port": 8080
+                  },
+                  "periodSeconds": 5,
+                  "failureThreshold": 24
+                },
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/healthz",
+                    "port": 8080
+                  },
+                  "periodSeconds": 30
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": "[if(equals(variables('appRoles')[copyIndex()], 'worker'), 1, variables('s').minWeb)]",
+            "maxReplicas": "[if(equals(variables('appRoles')[copyIndex()], 'worker'), 1, variables('s').maxWeb)]"
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24))]",
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default', 'audit')]",
+        "[resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[copyIndex()]))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('{0}-{1}', parameters('name'), variables('roles')[copyIndex()]))]",
+        "[resourceId('Microsoft.KeyVault/vaults', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]",
+        "[resourceId('Microsoft.Resources/deploymentScripts', format('{0}-migrate-run', parameters('name')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api'), 'api', variables('rKvSecretsUser')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'setup-token'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'setup-token'), 'api', variables('rKvSecretsUser')))]",
+        "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default', 'audit'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24), 'default', 'audit'), 'worker', variables('rBlobContributor')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-api'), 'ingest', variables('rKvSecretsUser')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/keys', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/keys', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell'), 'api', variables('rKvCryptoUser')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/keys', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/keys', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'cell'), 'worker', variables('rKvCryptoUser')))]",
+        "[extensionResourceId(resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix'))), 'api', variables('rSbSender')))]",
+        "[extensionResourceId(resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix'))), 'worker', variables('rSbReceiver')))]",
+        "[extensionResourceId(resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix'))), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix'))), 'worker', variables('rSbSender')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-worker'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-worker'), 'worker', variables('rKvSecretsUser')))]",
+        "[resourceId('Microsoft.ServiceBus/namespaces', format('{0}-sb-{1}', parameters('name'), variables('suffix')))]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'db-owner')]"
+      ]
+    }
+  ],
+  "outputs": {
+    "consoleUrl": {
+      "type": "string",
+      "value": "[format('https://{0}-api.{1}', parameters('name'), reference(resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name'))), '2024-03-01').defaultDomain)]"
+    },
+    "ingestUrl": {
+      "type": "string",
+      "value": "[format('https://{0}-ingest.{1}', parameters('name'), reference(resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name'))), '2024-03-01').defaultDomain)]"
+    },
+    "setupTokenSecret": {
+      "type": "string",
+      "value": "[format('{0}/#@{1}/asset/Microsoft_Azure_KeyVault/Secret/{2}', environment().portal, tenant().tenantId, reference(resourceId('Microsoft.KeyVault/vaults/secrets', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24), 'setup-token'), '2023-07-01').secretUri)]"
+    },
+    "setupTokenCommand": {
+      "type": "string",
+      "value": "[format('az keyvault secret show --vault-name {0} --name setup-token --query value -o tsv', take(format('{0}kv{1}', parameters('name'), variables('suffix')), 24))]"
+    },
+    "auditStorageAccount": {
+      "type": "string",
+      "value": "[take(format('{0}aud{1}', parameters('name'), variables('suffix')), 24)]"
+    }
+  }
+}
