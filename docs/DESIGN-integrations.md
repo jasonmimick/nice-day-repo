@@ -37,8 +37,15 @@ small local files, so both commands are fast enough for hooks with short time li
 
 As built:
 
-- `niceday claim <path> --by <agent> [--ttl 24h]`, `niceday done <path> [--by <agent>]`,
-  `niceday claims [--json]`. Neither command scans; each writes one file.
+- `niceday claim <path> --by <agent> [--ttl 24h] [--if-free]`,
+  `niceday done <path> [--by <agent>] [--if-owner]`, `niceday claims [--json]`.
+  Neither command scans; each writes one file.
+- `--if-free` and `--if-owner` are a compare-and-set: under the claims lock,
+  `claim --if-free` writes only if no other owner holds a live claim on the path
+  (expired, done or the caller's own claim are fine), and `done --if-owner` only if
+  `--by` holds the live claim. Otherwise nothing is written, stderr says
+  `held by <owner>`, and the exit status is 3. Without the flags both commands
+  behave as before. The MCP tools take `if_free` and `if_owner`.
 - One JSON file per path in `~/.niceday/claims`, named by a hash of the resolved
   absolute path, written to a temp file and renamed. Claiming again renews and
   replaces; `claim` after `done` makes the path claimed again.
@@ -127,14 +134,14 @@ Notes:
   in `init.lua`, so claims need a watcher left running.
 - **tmux, Zellij:** they do not know when agents start or finish, so they only get
   scan and tow key bindings. Scripts that start agents use `niceday-hook`.
-- **Owner checks:** `niceday claim` replaces and `niceday done` marks any claim,
-  whoever made it. Adapters go through `niceday-hook`, which never replaces or marks
-  done another owner's claim, and with `--worktree` only claims linked worktrees
-  (a claim covers everything under its path). It always refuses `/`, `$HOME` and
-  above, and main checkouts. The check and the write are separate steps, so a
-  claim made between them can be replaced by the hook's claim or done record; an
-  atomic owner check inside `niceday claim` and `niceday done` would close that
-  gap.
+- **Owner checks:** plain `niceday claim` replaces and `niceday done` marks any
+  claim, whoever made it. Adapters go through `niceday-hook`, and the Claude Code
+  plugin through its `lib.sh`; both call `claim --if-free` and `done --if-owner`, so
+  the owner check and the write are one step under the claims lock and another
+  owner's claim is never replaced or marked done, even one made a moment before.
+  Exit 3 (held by someone else) is not an error for them. `niceday-hook` with
+  `--worktree` only claims linked worktrees (a claim covers everything under its
+  path), and always refuses `/`, `$HOME` and above, and main checkouts.
 - **Datadog:** Studio says it works with Claude Code and Codex, so our plugin may work
   inside it. That is untested. Sending fleet metrics to Datadog is a separate and more
   certain way to reach its customers.

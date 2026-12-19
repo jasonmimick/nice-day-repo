@@ -149,6 +149,19 @@ second move fails, the first is undone.
   any other check: uncommitted work still goes to review. If the item is used after
   the done record, the record no longer applies. Done records lapse after 7 days.
 - `claim` after `done` makes the path claimed again.
+- Plain `claim` replaces any claim and plain `done` marks any claim done. Tools that
+  share paths use the conditional forms, where the owner check and the write happen
+  together under the claims lock, so a claim made in between can never be replaced:
+  - `niceday claim <path> --by X --if-free` claims only if no other owner holds a
+    live claim (an expired claim, a done record or X's own claim are fine).
+  - `niceday done <path> --by X --if-owner` marks done only if X holds the live
+    claim.
+
+  A refusal changes nothing, prints `held by <owner>` (or `no live claim by X`) on
+  stderr and exits 3; other errors exit 1. An unreadable claim record, or one that does not name
+  the path, is an error, never "free". The claims lock (`~/.niceday/claims/.lock`) is
+  opened without following symlinks and must be a regular file. The MCP `claim` and `done` tools take the same checks as `if_free`
+  and `if_owner`. The Claude Code plugin hooks and `niceday-hook` always use them.
 - Claims cover worktrees, ghosts, temp folders and scratch files. Branches are not
   paths and are not covered.
 - Claims are files in `~/.niceday/claims`. **If any claim can't be read, nothing is

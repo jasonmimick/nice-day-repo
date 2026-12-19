@@ -168,6 +168,25 @@ func TestMCPServer(t *testing.T) {
 	if _, isErr, _ = c.tool("tow", map[string]any{"paths": []string{towable}}); !isErr || !exists(towable) {
 		t.Fatal("towed a claimed worktree")
 	}
+	// Conditional claim and done never take over or close another owner's claim.
+	if _, isErr, text = c.tool("claim", map[string]any{"path": towable, "by": "agent-2", "if_free": true}); !isErr || !strings.Contains(text, "held by agent-1") {
+		t.Fatalf("if_free claim took over agent-1's claim: %s", text)
+	}
+	if _, isErr, text = c.tool("claim", map[string]any{"path": towable, "by": "agent-1", "ttl": "2h", "if_free": true}); isErr {
+		t.Fatalf("if_free renewal by the owner refused: %s", text)
+	}
+	if _, isErr, text = c.tool("done", map[string]any{"path": towable, "by": "agent-2", "if_owner": true}); !isErr || !strings.Contains(text, "held by agent-1") {
+		t.Fatalf("if_owner done by another owner accepted: %s", text)
+	}
+	if _, isErr, _ = c.tool("done", map[string]any{"path": towable, "if_owner": true}); !isErr {
+		t.Fatal("if_owner done without by accepted")
+	}
+	if cs, _ := loadClaims(); len(cs) != 1 || cs[0].By != "agent-1" || cs[0].State != "claimed" {
+		t.Fatalf("conditional calls changed the claim: %+v", cs)
+	}
+	if _, isErr, text = c.tool("done", map[string]any{"path": towable, "by": "agent-1", "if_owner": true}); isErr {
+		t.Fatal(text)
+	}
 	if _, isErr, text = c.tool("done", map[string]any{"path": towable}); isErr {
 		t.Fatal(text)
 	}

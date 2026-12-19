@@ -87,7 +87,10 @@ niceday done "$WT"                   # end: towable after 1h idle
 ```
 
 A claim lasts 24 hours (`--ttl`; claim again to renew). `done` skips no safety
-check. Both write one small file, so they fit in short hook time limits.
+check. Both write one small file, so they fit in short hook time limits. When
+other tools or people may claim the same paths, add `--if-free` to `claim` and
+`--if-owner` (with `--by`) to `done`: niceday then never replaces or marks done
+someone else's claim, and exits 3 instead.
 
 ## Use
 

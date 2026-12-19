@@ -171,6 +171,10 @@ hook "done" "$T/code/wt2" --worktree --by rex
 expect_state "done by the owner marks done" "$T/code/wt2" "rex done"
 hook claim "$T/code/wt2" --by rex
 expect_state "claim after done claims again" "$T/code/wt2" "rex claimed"
+grep -q '^claim .* --if-free$' "$T/calls" && ! grep '^claim ' "$T/calls" | grep -qv -- '--if-free' &&
+  pass "every hook claim uses --if-free" || fail "hook claim without --if-free: $(grep '^claim ' "$T/calls" | tr '\n' ';')"
+grep -q '^done .* --if-owner$' "$T/calls" && ! grep '^done ' "$T/calls" | grep -qv -- '--if-owner' &&
+  pass "every hook done uses --if-owner" || fail "hook done without --if-owner: $(grep '^done ' "$T/calls" | tr '\n' ';')"
 
 # --- herdr event hook -----------------------------------------------------------
 

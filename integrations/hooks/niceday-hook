@@ -1,7 +1,6 @@
 #!/bin/sh
 # niceday-hook: small glue that agent harnesses and terminal multiplexers call
-# instead of deleting things themselves. POSIX sh, no dependencies beyond niceday
-# (jq is used when present).
+# instead of deleting things themselves. POSIX sh, no dependencies beyond niceday.
 #
 #   niceday-hook claim <path> --by <tool> [--ttl 24h] [--worktree]
 #       Record that <tool> is using <path>. A live claim by another owner is left
@@ -128,27 +127,6 @@ target() {
   printf '%s\n' "$_t"
 }
 
-# claim_state ND PATH prints "<by><TAB><state>" for the live claim record on
-# exactly PATH, or nothing if there is none. Fails when the claims cannot be read
-# or PATH cannot be matched reliably; callers then change nothing.
-claim_state() {
-  _out=$("$1" claims --json 2>/dev/null) || return 1
-  if command -v jq >/dev/null 2>&1; then
-    printf '%s' "$_out" |
-      jq -r --arg p "$2" '.[] | select(.path == $p) | "\(.by)\t\(.state)"' 2>/dev/null
-    return
-  fi
-  # Without jq, read niceday's indented JSON line by line. Only paths that JSON
-  # writes unescaped can be matched; for any other the answer is unknown.
-  case $2 in *[[:cntrl:]\"\\\<\>\&]*) return 1 ;; esac
-  printf '%s\n' "$_out" | awk -v p="$2" '
-    function val(s) { sub(/^[ \t]*"[a-z]+": "/, "", s); sub(/",?[ \t]*$/, "", s); return s }
-    /^[ \t]*"path": "/  { m = (val($0) == p); by = ""; next }
-    m && /^[ \t]*"by": "/    { by = val($0); next }
-    m && /^[ \t]*"state": "/ { print by "\t" val($0); m = 0 }
-  '
-}
-
 # parse_opts sets OPT_PATH, OPT_BY, OPT_TTL and OPT_WT from
 # "<path> --by X --ttl D --worktree". After "--" the one remaining argument is
 # the path, even if it starts with "-". A missing option value is a usage error,
@@ -177,16 +155,19 @@ parse_opts() {
   [ -n "$OPT_PATH" ] && [ -n "$OPT_BY" ]
 }
 
+# niceday checks ownership and writes under its claims lock (--if-free,
+# --if-owner), so a claim made by someone else in between is never replaced or
+# marked done. Exit 3 means another owner holds the path: left alone, silently.
 do_claim() {
   parse_opts "$@" || { say "usage: claim <path> --by <tool> [--ttl 24h] [--worktree]"; return 0; }
   nd=$(find_niceday) || { say "niceday not found"; return 0; }
   p=$(target) || return 0
-  st=$(claim_state "$nd" "$p") || { say "claims unreadable; not claiming"; return 0; }
-  case $st in
-    "" | "$OPT_BY	claimed" | *"	done") ;;
-    *) say "claimed by someone else, left alone: $st"; return 0 ;;
+  "$nd" claim "$p" --by "$OPT_BY" --ttl "$OPT_TTL" --if-free >/dev/null 2>&1
+  case $? in
+    0) ;;
+    3) say "claimed by someone else, left alone: $p" ;;
+    *) say "claim failed: $p" ;;
   esac
-  "$nd" claim "$p" --by "$OPT_BY" --ttl "$OPT_TTL" >/dev/null 2>&1 || say "claim failed: $p"
   return 0
 }
 
@@ -196,9 +177,12 @@ do_done() {
   # A path that is already gone (removed by git worktree remove) has nothing left
   # to clean up; its claim lapses on its own.
   p=$(target) || return 0
-  st=$(claim_state "$nd" "$p") || { say "claims unreadable; not marking done"; return 0; }
-  [ "$st" = "$OPT_BY	claimed" ] || { say "not our live claim, left alone: ${st:-none}"; return 0; }
-  "$nd" "done" "$p" --by "$OPT_BY" >/dev/null 2>&1 || say "done failed: $p"
+  "$nd" "done" "$p" --by "$OPT_BY" --if-owner >/dev/null 2>&1
+  case $? in
+    0) ;;
+    3) say "not our live claim, left alone: $p" ;;
+    *) say "done failed: $p" ;;
+  esac
   return 0
 }
 

@@ -90,9 +90,17 @@ func lockClaims(dir string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	// O_NOFOLLOW: a symlink planted at .lock must not make niceday create or lock a
+	// file elsewhere. O_NONBLOCK: a FIFO there must not hang the open; it is then
+	// refused as not a regular file.
+	name := filepath.Join(dir, ".lock")
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot open the claims lock: %w", err)
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("cannot use the claims lock %s: not a regular file", name)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		f.Close()
@@ -101,37 +109,95 @@ func lockClaims(dir string) (func(), error) {
 	return func() { f.Close() }, nil
 }
 
-// writeClaim replaces the claim file atomically: a reader sees the old or new claim,
-// never half of one. It then prunes expired records.
-func writeClaim(c Claim) error {
+// HeldError is returned by a conditional claim or done (--if-free, --if-owner) when
+// the path's live claim belongs to someone else, or, for done, when the caller holds
+// no live claim on it. Nothing was written. The CLI exits with status 3 for it.
+type HeldError struct {
+	Path string
+	By   string // owner of the live claim; empty if there is none
+	Want string // the caller
+}
+
+func (e *HeldError) Error() string {
+	if e.By == "" {
+		return fmt.Sprintf("%s: no live claim by %s", e.Path, e.Want)
+	}
+	return fmt.Sprintf("%s: held by %s", e.Path, e.By)
+}
+
+// heldExit is the CLI exit status for a HeldError.
+const heldExit = 3
+
+// liveOwner returns the owner of old if it is a live claim (not done, not expired).
+func liveOwner(old *Claim, now time.Time) (string, bool) {
+	if old == nil || old.status(now) != "claimed" {
+		return "", false
+	}
+	return old.By, true
+}
+
+// updateClaim writes the claim that build returns for path, under the claims lock.
+// build sees the current record on path (nil if there is none) and the error from
+// reading it (nil, or an error other than "does not exist"), so a check and the write
+// that depends on it cannot be split by another writer. The file is replaced
+// atomically: a reader sees the old or new claim, never half of one. Expired records
+// are then pruned.
+func updateClaim(path string, build func(old *Claim, readErr error) (Claim, error)) (Claim, error) {
 	dir, err := claimsDir()
 	if err != nil {
-		return err
+		return Claim{}, err
 	}
 	unlock, err := lockClaims(dir)
 	if err != nil {
-		return err
+		return Claim{}, err
 	}
 	defer unlock()
 	defer pruneLocked(dir, time.Now())
+	file := claimFile(dir, path)
+	var old *Claim
+	cur, readErr := readClaim(file)
+	switch {
+	case readErr == nil && cur.Path != path:
+		// A record without its path, or for another path, is not one this
+		// function wrote for path: its owner is unknown.
+		readErr = fmt.Errorf("%s records path %q", file, cur.Path)
+	case readErr == nil:
+		old = &cur
+	case os.IsNotExist(readErr):
+		readErr = nil
+	}
+	c, err := build(old, readErr)
+	if err != nil {
+		return Claim{}, err
+	}
 	b, _ := json.MarshalIndent(c, "", "  ")
 	tmp, err := os.CreateTemp(dir, ".claim-*")
 	if err != nil {
-		return err
+		return Claim{}, err
 	}
 	_, err = tmp.Write(b)
 	err = errors.Join(err, tmp.Sync(), tmp.Close())
 	if err == nil {
-		err = os.Rename(tmp.Name(), claimFile(dir, c.Path))
+		err = os.Rename(tmp.Name(), file)
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
+		return Claim{}, err
 	}
-	return err
+	return c, nil
 }
 
-// claimPath records that by is using path until now+ttl. Claiming again renews.
+// claimPath records that by is using path until now+ttl. Claiming again renews, and
+// replaces a claim by anyone else.
 func claimPath(path, by string, ttl time.Duration, now time.Time) (Claim, error) {
+	return claimPathIf(path, by, ttl, now, false)
+}
+
+// claimPathIf is claimPath; with ifFree it claims only if path has no live claim by
+// another owner (an expired claim, a done record or a claim by the same owner are
+// fine), and otherwise returns a *HeldError. The check and the write happen under
+// the claims lock, so a claim made in between can never be overwritten.
+func claimPathIf(path, by string, ttl time.Duration, now time.Time, ifFree bool) (Claim, error) {
 	by = strings.TrimSpace(by)
 	switch {
 	case by == "":
@@ -145,25 +211,53 @@ func claimPath(path, by string, ttl time.Duration, now time.Time) (Claim, error)
 	if err != nil {
 		return Claim{}, err
 	}
-	c := Claim{Path: p, By: by, State: "claimed", Updated: now.UTC(), Expires: now.Add(ttl).UTC()}
-	return c, writeClaim(c)
+	return updateClaim(p, func(old *Claim, readErr error) (Claim, error) {
+		if ifFree {
+			if readErr != nil {
+				return Claim{}, fmt.Errorf("cannot read the claim on %s: %w", p, readErr)
+			}
+			if owner, live := liveOwner(old, now); live && owner != by {
+				return Claim{}, &HeldError{Path: p, By: owner, Want: by}
+			}
+		}
+		return Claim{Path: p, By: by, State: "claimed", Updated: now.UTC(), Expires: now.Add(ttl).UTC()}, nil
+	})
 }
 
 // markDone records that the owner of path has finished with it. It works with or
 // without an earlier claim; by may be empty, and then the claim's owner is kept.
 func markDone(path, by string, now time.Time) (Claim, error) {
+	return markDoneIf(path, by, now, false)
+}
+
+// markDoneIf is markDone; with ifOwner it marks path done only if by holds the live
+// claim on it, and otherwise returns a *HeldError. The check and the write happen
+// under the claims lock, so a claim by another owner is never replaced.
+func markDoneIf(path, by string, now time.Time, ifOwner bool) (Claim, error) {
+	by = strings.TrimSpace(by)
+	if ifOwner && by == "" {
+		return Claim{}, errors.New("--by is required with --if-owner")
+	}
 	p, err := resolvePath(path)
 	if err != nil {
 		return Claim{}, err
 	}
-	c := Claim{Path: p, By: strings.TrimSpace(by)}
-	if dir, err := claimsDir(); err == nil && c.By == "" {
-		if old, err := readClaim(claimFile(dir, p)); err == nil {
+	return updateClaim(p, func(old *Claim, readErr error) (Claim, error) {
+		c := Claim{Path: p, By: by}
+		if ifOwner {
+			if readErr != nil {
+				return Claim{}, fmt.Errorf("cannot read the claim on %s: %w", p, readErr)
+			}
+			if owner, live := liveOwner(old, now); !live || owner != by {
+				return Claim{}, &HeldError{Path: p, By: owner, Want: by}
+			}
+		}
+		if c.By == "" && old != nil {
 			c.By = old.By
 		}
-	}
-	c.State, c.Updated, c.Expires = "done", now.UTC(), now.Add(doneHold).UTC()
-	return c, writeClaim(c)
+		c.State, c.Updated, c.Expires = "done", now.UTC(), now.Add(doneHold).UTC()
+		return c, nil
+	})
 }
 
 // loadClaims reads every claim, including expired ones. A missing folder means none.
@@ -320,7 +414,9 @@ func claimReason(c Claim) string {
 	return fmt.Sprintf("claimed by %s until %s", c.By, c.Expires.Local().Format("2006-01-02 15:04"))
 }
 
-func claimsCommand(cmd string, pos []string, by string, ttl time.Duration, asJSON bool) error {
+// claimsCommand runs claim, done and claims. ifFree (claim) and ifOwner (done) make
+// the write conditional; a refusal is a *HeldError, which main turns into exit 3.
+func claimsCommand(cmd string, pos []string, by string, ttl time.Duration, asJSON, ifFree, ifOwner bool) error {
 	now := time.Now()
 	switch cmd {
 	case "claim", "done":
@@ -330,9 +426,9 @@ func claimsCommand(cmd string, pos []string, by string, ttl time.Duration, asJSO
 		var c Claim
 		var err error
 		if cmd == "claim" {
-			c, err = claimPath(pos[0], by, ttl, now)
+			c, err = claimPathIf(pos[0], by, ttl, now, ifFree)
 		} else {
-			c, err = markDone(pos[0], by, now)
+			c, err = markDoneIf(pos[0], by, now, ifOwner)
 		}
 		if err != nil {
 			return err

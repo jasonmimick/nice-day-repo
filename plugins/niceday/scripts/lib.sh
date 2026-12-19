@@ -112,32 +112,13 @@ read_stdin() {
   cat 2>/dev/null
 }
 
-# claim_state ND PATH prints "<by><TAB><state>" for the live claim record on PATH,
-# or nothing if there is none. It fails when the claims cannot be read or PATH
-# cannot be matched reliably; callers then change nothing.
-claim_state() {
-  _out=$("$1" claims --json 2>/dev/null) || return 1
-  if command -v jq >/dev/null 2>&1; then
-    printf '%s' "$_out" |
-      jq -r --arg p "$2" '.[] | select(.path == $p) | "\(.by)\t\(.state)"' 2>/dev/null
-    return
-  fi
-  # Without jq, read niceday's indented JSON line by line. Only paths that JSON
-  # writes unescaped can be matched; for any other, the answer is unknown.
-  case $2 in *[[:cntrl:]\"\\\<\>\&]*) return 1 ;; esac
-  printf '%s\n' "$_out" | awk -v p="$2" '
-    function val(s) { sub(/^[ \t]*"[a-z]+": "/, "", s); sub(/",?[ \t]*$/, "", s); return s }
-    /^[ \t]*"path": "/  { m = (val($0) == p); by = ""; next }
-    m && /^[ \t]*"by": "/    { by = val($0); next }
-    m && /^[ \t]*"state": "/ { print by "\t" val($0); m = 0 }
-  '
-}
-
 # release_root ND MINE ROOT marks ROOT done, so niceday may tow it after 1 hour
 # idle if every other check passes. It does so only if ROOT is still a linked
 # worktree, no other session's state file names it (MINE, this session's own
-# file, is skipped), and its claim record is still this plugin's live claim. A
-# claim by anyone else, or claims that cannot be read, are left as they are.
+# file, is skipped), and its claim record is still this plugin's live claim.
+# niceday checks that and writes under its claims lock (done --if-owner), so a
+# claim made by anyone else, even a moment before, is never marked done; it then
+# exits 3, which is not an error here. Unreadable claims are left as they are.
 release_root() {
   _rnd=$1
   _rmine=$2
@@ -153,27 +134,24 @@ release_root() {
     [ "$_f" = "$_rmine" ] && continue
     [ "$(cat "$_f" 2>/dev/null)" = "$_r" ] && return 0
   done
-  _st=$(claim_state "$_rnd" "$_r") || return 1
-  [ "$_st" = "$ND_BY	claimed" ] || return 0
-  "$_rnd" done "$_r" --by "$ND_BY"
+  "$_rnd" "done" "$_r" --by "$ND_BY" --if-owner
+  case $? in 0 | 3) return 0 ;; *) return 1 ;; esac
 }
 
 # track_root ND SID ROOT claims ROOT (a linked worktree) for 24 hours and records
 # it as this session's worktree. A live claim by another owner is left alone, so
-# a longer claim made by a person or another tool is never shortened. If the
-# session had recorded a different worktree, that one is released (release_root).
+# a longer claim made by a person or another tool is never shortened: niceday
+# checks and writes under its claims lock (claim --if-free) and exits 3 if
+# another owner holds ROOT, which is not an error here. If the session had
+# recorded a different worktree, that one is released (release_root).
 # Without a session id the claim is made but not recorded, so nothing is ever
 # marked done for it; it lapses after 24 hours.
 track_root() {
   _tnd=$1
   _tsid=$2
   _troot=$3
-  _tst=$(claim_state "$_tnd" "$_troot") || return 1
-  case $_tst in
-    "" | "$ND_BY	claimed" | *"	done") ;;
-    *) return 0 ;;
-  esac
-  "$_tnd" claim "$_troot" --by "$ND_BY" --ttl 24h || return 1
+  "$_tnd" claim "$_troot" --by "$ND_BY" --ttl 24h --if-free
+  case $? in 0) ;; 3) return 0 ;; *) return 1 ;; esac
   _tkey=$(session_key "$_tsid") || return 0
   _tsdir=$(state_dir)
   _tmine="$_tsdir/$_tkey"
