@@ -194,7 +194,9 @@ func TestConformance(t *testing.T) {
 	p, f := newProvider(t)
 	f.secrets["niceday-db-api"] = "postgres://u:p@h/niceday"
 	t.Run("objects", func(t *testing.T) { cloudtest.ObjectStore(t, p.Objects, "audit") })
-	t.Run("secrets", func(t *testing.T) { cloudtest.Secrets(t, p.Secrets, "niceday-db-api", []byte("postgres://u:p@h/niceday")) })
+	t.Run("secrets", func(t *testing.T) {
+		cloudtest.Secrets(t, p.Secrets, "niceday-db-api", []byte("postgres://u:p@h/niceday"))
+	})
 	t.Run("kms", func(t *testing.T) { cloudtest.KMS(t, p.KMS) })
 	t.Run("queue", func(t *testing.T) { cloudtest.Queue(t, p.Queue, "audit-export", f.redeliver) })
 }

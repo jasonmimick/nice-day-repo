@@ -104,8 +104,10 @@ func NewWithConfig(c Config) (cloud.Provider, error) {
 		Name: "azure",
 		Objects: &ObjectStore{
 			account: c.StorageAccount, blobURL: c.BlobURL,
-			c:      &rest.Client{HTTP: c.HTTP, Token: tok(resStorage, c.ClientID), Header: storageHdr},
-			forID:  func(id string) *rest.Client { return &rest.Client{HTTP: c.HTTP, Token: tok(resStorage, id), Header: storageHdr} },
+			c: &rest.Client{HTTP: c.HTTP, Token: tok(resStorage, c.ClientID), Header: storageHdr},
+			forID: func(id string) *rest.Client {
+				return &rest.Client{HTTP: c.HTTP, Token: tok(resStorage, id), Header: storageHdr}
+			},
 			byRole: map[string]*rest.Client{},
 		},
 		Secrets: &Secrets{c: &rest.Client{HTTP: c.HTTP, Token: tok(resVault, c.ClientID)}, vault: vault, cache: &rest.TTLCache{TTL: 5 * time.Minute}},
