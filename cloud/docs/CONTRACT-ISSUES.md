@@ -39,7 +39,7 @@ contract, approved by every builder it affects). Newest first per builder.
 
 ### Known gaps (not built in this pass)
 
-- Per-IP login rate limiting (10/min) is left to `internal/ratelimit` (A) and the WAF.
+- Per-IP rate limiting of `/auth/login`, `/auth/signup` and the anonymous SSO `start` routes (each start writes a pending-login row, cleaned when expired) is left to `internal/ratelimit` (A) and the WAF.
 - Magic links are consumed on `GET` (contract). Mail scanners that prefetch links can burn them; a confirm page that POSTs would fix it (contract change).
 - No periodic re-verification of verified domains; no IdP-email-change re-link on OIDC/SAML logins (only SCIM re-links).
 - Google/GitHub "our own" OIDC login (Team plan) is not wired: it is a cell-wide connection, which needs config outside `sso_connections`.
