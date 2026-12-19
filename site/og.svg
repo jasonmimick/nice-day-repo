@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-label="Nice Day Repo: curl brings it in. niceday takes it out.">
+<rect width="1200" height="630" fill="#fbfaf6"/>
+<rect x="0" y="560" width="1200" height="70" fill="#23262c"/>
+<g stroke="#ffe27a" stroke-width="6" stroke-dasharray="40 30"><path d="M0 595H1200"/></g>
+<g transform="translate(72 70) scale(0.9)">
+<g fill="none" stroke="#0b6bcb" stroke-width="9" stroke-linecap="round">
+<path d="M60 8v20"/><circle cx="60" cy="36" r="8"/>
+<path d="M60 46v14M22 66a38 38 0 0 0 76 0l-10 8"/></g>
+<g fill="#0b6bcb"><circle cx="44" cy="64" r="5"/><circle cx="76" cy="64" r="5"/></g>
+</g>
+<text x="190" y="135" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="44" font-weight="700" fill="#16181d">Nice Day Repo</text>
+<text x="72" y="270" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="76" font-weight="800" fill="#16181d">curl brings it in.</text>
+<text x="72" y="360" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="76" font-weight="800" fill="#0b6bcb">niceday takes it out.</text>
+<text x="72" y="440" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="32" fill="#545b66">Free cleanup for what AI coding agents leave behind.</text>
+<text x="72" y="486" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="32" fill="#545b66">Tow. Release. Crush after 7 days.</text>
+<g transform="translate(830 66) rotate(4)">
+<rect width="310" height="170" rx="8" fill="#ffe27a" stroke="#e6c54a" stroke-width="3"/>
+<text x="22" y="42" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="19" font-weight="700" fill="#16181d" letter-spacing="2">NOTICE OF TOW</text>
+<path d="M22 58H288" stroke="#b89a2c" stroke-width="2" stroke-dasharray="6 5"/>
+<text x="22" y="92" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="20" fill="#16181d">"They took my worktree!?"</text>
+<text x="22" y="122" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#16181d">Yes. You weren't using it.</text>
+<text x="22" y="148" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#16181d">Have a nice day.</text>
+</g>
+<text x="1128" y="535" text-anchor="end" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="22" fill="#545b66">github.com/jasonmimick/nice-day-repo</text>
+</svg>
