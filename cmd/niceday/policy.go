@@ -27,6 +27,10 @@ type Config struct {
 	JunkPatterns   []string `json:"junk_patterns"`
 	Regenerable    []string `json:"regenerable"`
 	Lot            string   `json:"lot"`
+	// AgentHomes are folders where coding agents keep worktrees outside the code roots.
+	// They are walked only when ScanAgentHomes is set (scan --agents).
+	AgentHomes     []string `json:"agent_homes"`
+	ScanAgentHomes bool     `json:"scan_agent_homes"`
 }
 
 func defaultPolicy() Policy {
@@ -46,7 +50,8 @@ func defaultConfig() Config {
 			".expo", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 			"Pods", "DerivedData", ".gradle", "coverage", ".DS_Store", "*.pyc", "*.tsbuildinfo",
 			"next-env.d.ts"},
-		Lot: filepath.Join(home, ".niceday", "lot"),
+		Lot:        filepath.Join(home, ".niceday", "lot"),
+		AgentHomes: defaultAgentHomes(),
 	}
 	seen := map[string]bool{}
 	for _, t := range []string{"/tmp", os.TempDir()} {

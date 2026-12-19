@@ -14,6 +14,7 @@ product integrations; none of it is built.
 - `policy.go`: config, defaults, safety minimums
 - `git.go`: git calls
 - `scan.go`: classification (tow, review, keep)
+- `agents.go`: agent homes (Claude Code, Cursor, Codex worktree folders), agent names
 - `lot.go`: tow, release, crush
 - `node.go`, `server.go`, `dashboard.html`: fleet
 - `niceday_test.go`: tests against real git repos

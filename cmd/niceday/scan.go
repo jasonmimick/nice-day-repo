@@ -22,6 +22,7 @@ type Item struct {
 	Branch  string    `json:"branch,omitempty"`
 	SHA     string    `json:"sha,omitempty"`
 	Admin   string    `json:"admin,omitempty"`
+	Agent   string    `json:"agent,omitempty"` // claude-code, cursor, codex; empty if unknown
 	Bytes   int64     `json:"bytes"`
 	Last    time.Time `json:"last_used"`
 	Verdict string    `json:"verdict"` // tow, review, keep
@@ -149,6 +150,23 @@ func (s *Scanner) Scan(roots []string) []Item {
 			}
 		}
 	}
+	if s.cfg.ScanAgentHomes {
+		// A worktree found through a root and through an agent home is listed once.
+		have := map[string]bool{}
+		for _, it := range items {
+			if it.Kind == "worktree" || it.Kind == "ghost" {
+				have[canon(it.Path)] = true
+			}
+		}
+		for _, h := range s.cfg.AgentHomes {
+			for _, it := range s.scanAgentHome(h) {
+				if k := canon(it.Path); !have[k] {
+					have[k] = true
+					items = append(items, it)
+				}
+			}
+		}
+	}
 	for _, g := range s.cfg.TempGlobs {
 		paths, _ := filepath.Glob(g)
 		for _, p := range paths {
@@ -206,7 +224,8 @@ func (s *Scanner) scanRepo(repo string) []Item {
 }
 
 func (s *Scanner) checkWorktree(repo string, w worktree) Item {
-	it := Item{Kind: "worktree", Path: w.Path, Repo: repo, Branch: w.Branch, SHA: w.Head, Admin: w.Admin}
+	it := Item{Kind: "worktree", Path: w.Path, Repo: repo, Branch: w.Branch, SHA: w.Head, Admin: w.Admin,
+		Agent: agentFor(w.Path, w.Branch)}
 	for _, f := range []string{"HEAD", "index", "logs/HEAD"} {
 		it.Last = later(it.Last, mtime(filepath.Join(w.Admin, f)))
 	}
@@ -318,7 +337,8 @@ func (s *Scanner) branches(repo string) []Item {
 			continue
 		}
 		sec, _ := strconv.ParseInt(f[2], 10, 64)
-		it := Item{Kind: "branch", Path: name, Repo: repo, Branch: name, SHA: f[1], Last: time.Unix(sec, 0)}
+		it := Item{Kind: "branch", Path: name, Repo: repo, Branch: name, SHA: f[1], Last: time.Unix(sec, 0),
+			Agent: agentFor("", name)}
 		// A new branch on an old commit is not idle, so check when the ref itself changed.
 		it.Last = later(it.Last, mtime(filepath.Join(repo, ".git", "logs", f[0])))
 		it.Last = later(it.Last, mtime(filepath.Join(repo, ".git", f[0])))
@@ -365,7 +385,7 @@ func (s *Scanner) junk(repo string) []Item {
 }
 
 func (s *Scanner) checkTemp(p string) Item {
-	it := Item{Kind: "temp", Path: p}
+	it := Item{Kind: "temp", Path: p, Agent: tempAgent(p)}
 	i, err := os.Lstat(p)
 	if err != nil {
 		it.set("keep", "already gone")
@@ -402,6 +422,10 @@ func (s *Scanner) checkTemp(p string) Item {
 
 // recheck classifies one item again, immediately before it is moved.
 func (s *Scanner) recheck(it Item) Item {
+	if it.Repo == "" && it.Kind != "temp" {
+		it.set("keep", "changed since the scan")
+		return it
+	}
 	switch it.Kind {
 	case "temp":
 		return s.checkTemp(it.Path)
