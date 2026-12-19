@@ -36,11 +36,19 @@ const usage = `Nice Day Repo: cleans up after coding agents.
 
   niceday mcp [folder...]           run an MCP server on stdin and stdout
 
+  niceday daemon [folder...] [--every 1h] [--server URL]
+                                    run unattended: scan on a schedule, propose tows,
+                                    tow only what is approved (or --auto-tow)
+  niceday daemon install|uninstall  write or remove a launchd agent or systemd user unit
+  niceday ctl status|proposals|approve <id>|deny <id>|release <id>|pause|resume
+                                    control a running daemon over its local socket
+
   niceday serve                     run the fleet server
   niceday node --server URL [folder...]
                                     scan on a schedule and report to the server
-  niceday token add|list|revoke [node]
-                                    manage per-node tokens in the server's data folder
+  niceday token add|list|revoke [name] [--role approver]
+                                    manage node and approver tokens in the server's
+                                    data folder
 
 Run "niceday <command> -h" for options. Without --yes, tow and crush only show
 what they would do.
@@ -155,6 +163,10 @@ func run(cmd string, args []string) error {
 		return h.ListenAndServe()
 	case "token":
 		return tokenCommand(args)
+	case "daemon":
+		return daemonCommand(args)
+	case "ctl":
+		return ctlCommand(args)
 	case "node":
 		host, _ := os.Hostname()
 		url := f.String("server", "", "fleet server URL")
@@ -219,7 +231,7 @@ func loopback(hostport string) bool {
 }
 
 func tokenCommand(args []string) error {
-	const u = "usage: niceday token add|list|revoke [node-name] [--dir data-folder]"
+	const u = "usage: niceday token add|list|revoke [name] [--role approver] [--dir data-folder]"
 	if len(args) == 0 {
 		return fmt.Errorf("%s", u)
 	}
@@ -228,17 +240,22 @@ func tokenCommand(args []string) error {
 	var dir string
 	f.StringVar(&dir, "dir", "niceday-data", "the server's data folder")
 	f.StringVar(&dir, "data", "niceday-data", "same as --dir")
+	role := f.String("role", "", `add: "approver" for a person who may view the dashboard and approve or deny proposals`)
 	pos := parse(f, args[1:])
 	switch {
 	case sub == "add" && len(pos) == 1:
-		secret, replaced, err := addToken(dir, pos[0])
+		secret, replaced, err := addTokenRole(dir, pos[0], *role)
 		if err != nil {
 			return err
 		}
 		if replaced {
 			fmt.Fprintf(os.Stderr, "The previous token for %s no longer works.\n", pos[0])
 		}
-		fmt.Fprintf(os.Stderr, "Token for node %s. It is shown once; set it as NICEDAY_TOKEN on that node and run it with --name %s:\n", pos[0], pos[0])
+		if *role == "approver" {
+			fmt.Fprintf(os.Stderr, "Approver token for %s. It is shown once. Use it as the password when the dashboard asks; it can read and approve or deny, nothing else:\n", pos[0])
+		} else {
+			fmt.Fprintf(os.Stderr, "Token for node %s. It is shown once; set it as NICEDAY_TOKEN on that node and run it with --name %s:\n", pos[0], pos[0])
+		}
 		fmt.Println(secret)
 		return nil
 	case sub == "list" && len(pos) == 0:
@@ -247,9 +264,13 @@ func tokenCommand(args []string) error {
 			return err
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "NODE\tCREATED")
+		fmt.Fprintln(w, "NAME\tROLE\tCREATED")
 		for _, t := range tf.Tokens {
-			fmt.Fprintf(w, "%s\t%s\n", t.Node, t.Created.Format(time.RFC3339))
+			r := t.Role
+			if r == "" {
+				r = "node"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\n", t.Node, r, t.Created.Format(time.RFC3339))
 		}
 		w.Flush()
 		return nil

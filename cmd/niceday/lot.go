@@ -191,12 +191,15 @@ func (l Lot) Crush(e Entry) error {
 // auditRecord is one line of the local audit log, ~/.niceday/audit.jsonl.
 type auditRecord struct {
 	Time   time.Time `json:"time"`
-	Action string    `json:"action"` // tow, release, crush
+	Action string    `json:"action"` // tow, release, crush, approve, deny, pause, resume
 	Kind   string    `json:"kind"`
 	Path   string    `json:"path"` // branch name for kind "branch"
 	Repo   string    `json:"repo,omitempty"`
 	ID     string    `json:"lot_id"`
 	Reason string    `json:"reason"`
+	// Proposal and By are set for approve, deny, pause and resume by the daemon.
+	Proposal string `json:"proposal,omitempty"`
+	By       string `json:"by,omitempty"`
 }
 
 func auditPath() (string, error) {

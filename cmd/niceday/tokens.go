@@ -31,6 +31,9 @@ type tokenRecord struct {
 	ID      string    `json:"id"`
 	SHA256  string    `json:"sha256"`
 	Created time.Time `json:"created"`
+	// Role is empty for a node token. "approver" is a person's token for the
+	// dashboard: it can read and approve or deny proposals, nothing else.
+	Role string `json:"role,omitempty"`
 }
 
 type tokenFile struct {
@@ -56,6 +59,14 @@ func hashToken(t string) [32]byte { return sha256.Sum256([]byte(t)) }
 // addToken creates a token for node, replacing any token it had, and returns the
 // secret. The secret is not stored.
 func addToken(dir, node string) (secret string, replaced bool, err error) {
+	return addTokenRole(dir, node, "")
+}
+
+// addTokenRole is addToken with a role: "" for a node, "approver" for a person.
+func addTokenRole(dir, node, role string) (secret string, replaced bool, err error) {
+	if role != "" && role != "approver" {
+		return "", false, fmt.Errorf("unknown role %q; the only role is approver", role)
+	}
 	if !nodeName.MatchString(node) || node == "admin" {
 		return "", false, fmt.Errorf("invalid node name %q", node)
 	}
@@ -79,12 +90,12 @@ func addToken(dir, node string) (secret string, replaced bool, err error) {
 		}
 		keep = append(keep, t)
 	}
-	tf.Tokens = append(keep, tokenRecord{node, hex.EncodeToString(id), hex.EncodeToString(h[:]), time.Now().UTC()})
+	tf.Tokens = append(keep, tokenRecord{node, hex.EncodeToString(id), hex.EncodeToString(h[:]), time.Now().UTC(), role})
 	sort.Slice(tf.Tokens, func(i, j int) bool { return tf.Tokens[i].Node < tf.Tokens[j].Node })
 	if err := writeAtomic(tokensPath(dir), tf); err != nil {
 		return "", false, err
 	}
-	auditLocal(dir, map[string]any{"time": time.Now().UTC(), "by": "admin", "action": "token-add", "node": node})
+	auditLocal(dir, map[string]any{"time": time.Now().UTC(), "by": "admin", "action": "token-add", "node": node, "role": role})
 	return secret, replaced, nil
 }
 
@@ -164,11 +175,17 @@ func (ts *tokenStore) reload() {
 	ts.byID, ts.sum = m, sum
 }
 
-// node returns the node name for a node token, or "" if the token is not valid.
+// node returns the name for a token, or "" if the token is not valid.
 func (ts *tokenStore) node(tok string) string {
+	n, _ := ts.lookup(tok)
+	return n
+}
+
+// lookup returns the name and role for a token, or "" if the token is not valid.
+func (ts *tokenStore) lookup(tok string) (name, role string) {
 	rest, ok := strings.CutPrefix(tok, tokenPrefix)
 	if !ok || len(rest) < tokenIDLen+2 || rest[tokenIDLen] != '_' {
-		return ""
+		return "", ""
 	}
 	ts.mu.Lock()
 	ts.reload()
@@ -180,7 +197,7 @@ func (ts *tokenStore) node(tok string) string {
 	}
 	got := hashToken(tok)
 	if subtle.ConstantTimeCompare(got[:], want) != 1 || !found {
-		return ""
+		return "", ""
 	}
-	return rec.Node
+	return rec.Node, rec.Role
 }
