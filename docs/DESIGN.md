@@ -46,9 +46,34 @@ Disk space is freed at crush, not at tow.
 | temp | matches an agent temp pattern, idle, owned by this user | contains a git checkout or a socket |
 | junk | untracked, not ignored, matches a junk pattern, idle | - |
 
+A registered worktree folder whose `.git` file does not point back to its registration
+(or that was replaced by a clone) is sent to review.
+
 Always kept: main checkouts, locked worktrees, anything containing a `.niceday-keep`
 file, and anything that is the working directory of a running process. Each item is
 checked again immediately before it is moved.
+
+## Where items come from
+
+- **Roots**: repos found under the scan folders, with their linked worktrees (wherever
+  those live, including Claude Code's `<repo>/.claude/worktrees/<name>`), branches and
+  junk.
+- **Temp globs**: agent temp folders such as `/tmp/claude-<uid>/...`.
+- **Agent homes** (`agent_homes`; only with `scan --agents` or `scan_agent_homes: true`):
+  folders where agents keep worktrees outside the roots: `~/.claude/worktrees`,
+  `~/.claude-worktrees`, `~/.cursor/worktrees`, `$CODEX_HOME/worktrees` (default
+  `~/.codex/worktrees`). A folder there whose `.git` is a file is resolved to its owning
+  repo and judged by the worktree rules above. A `.git` folder (a main checkout) and the
+  home itself are never items. If the `.git` file points to a missing repo, is unreadable,
+  or the repo registers the worktree at another path (a copy, or a folder moved without
+  `git worktree repair`), the verdict is review, and so is the registered worktree or
+  ghost that the folder points to: towing that registration would cut the folder off
+  from git.
+  Off by default because these worktrees belong to repos the user did not name as roots.
+
+A worktree found both ways is listed once. Each item has an `agent` field
+(`claude-code`, `cursor`, `codex` or empty) inferred from its path or branch name; it
+is informational and never changes a verdict.
 
 ## Fleet
 

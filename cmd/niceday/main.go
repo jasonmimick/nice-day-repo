@@ -23,6 +23,8 @@ const usage = `Nice Day Repo: cleans up after coding agents.
 
   niceday scan  [folder...]         show what was left behind (read-only)
   niceday tow   [folder...] --yes   move abandoned items to the impound lot
+                                    add --agents to also look in the folders where
+                                    Claude Code, Cursor and Codex keep worktrees
   niceday lot                       list impounded items
   niceday release <id>              put an item back
   niceday crush --yes               delete items past the holding period
@@ -68,6 +70,7 @@ func run(cmd string, args []string) error {
 	case "scan", "tow":
 		asJSON := f.Bool("json", false, "print JSON")
 		all := f.Bool("all", false, "also show items that are kept")
+		agents := f.Bool("agents", false, "also look for worktrees in agent homes (agent_homes in the config)")
 		yes := false
 		if cmd == "tow" {
 			f.BoolVar(&yes, "yes", false, "move the items")
@@ -76,12 +79,15 @@ func run(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
+		if *agents {
+			cfg.ScanAgentHomes = true
+		}
 		s := newScanner(cfg)
 		items := s.Scan(cfg.Roots)
 		if yes {
 			return towAll(s, Lot{cfg.Lot}, items)
 		}
-		return show(items, *asJSON, *all)
+		return show(items, *asJSON, *all, cfg.ScanAgentHomes)
 	case "lot", "release", "crush":
 		yes := f.Bool("yes", false, "delete the items (crush only)")
 		pos := parse(f, args)
@@ -256,7 +262,7 @@ func setup(conf *string, folders []string) (Config, error) {
 	return cfg, nil
 }
 
-func show(items []Item, asJSON, all bool) error {
+func show(items []Item, asJSON, all, agents bool) error {
 	totals := tally(items)
 	list := []Item{}
 	for _, it := range items {
@@ -277,18 +283,39 @@ func show(items []Item, asJSON, all bool) error {
 		e.SetIndent("", "  ")
 		return e.Encode(list)
 	}
+	// The agent column appears only when some item has a known agent.
+	byAgent := false
+	for _, it := range list {
+		byAgent = byAgent || it.Agent != ""
+	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	if len(list) > 0 {
-		fmt.Fprintln(w, "VERDICT\tKIND\tSIZE\tLAST USED\tITEM\tREASON")
+		if byAgent {
+			fmt.Fprintln(w, "VERDICT\tKIND\tAGENT\tSIZE\tLAST USED\tITEM\tREASON")
+		} else {
+			fmt.Fprintln(w, "VERDICT\tKIND\tSIZE\tLAST USED\tITEM\tREASON")
+		}
 	}
 	for _, it := range list {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", it.Verdict, it.Kind, size(it.Bytes), ago(it.Last), label(it), it.Reason)
+		kind := it.Kind
+		if byAgent {
+			a := shortAgent(it.Agent)
+			if a == "" {
+				a = "-"
+			}
+			kind += "\t" + a
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", it.Verdict, kind, size(it.Bytes), ago(it.Last), label(it), it.Reason)
 	}
 	w.Flush()
 	t, r := totals["tow"], totals["review"]
 	fmt.Printf("\n%d to tow (%s), %d to review (%s), %d kept.\n", t.Count, size(t.Bytes), r.Count, size(r.Bytes), totals["keep"].Count)
 	if t.Count > 0 {
-		fmt.Println("Run niceday tow --yes with the same folders to impound them.")
+		if agents {
+			fmt.Println("Run niceday tow --yes --agents with the same folders to impound them.")
+		} else {
+			fmt.Println("Run niceday tow --yes with the same folders to impound them.")
+		}
 	} else if r.Count == 0 {
 		fmt.Println("Nothing to tow. Have a nice day.")
 	}

@@ -262,6 +262,9 @@ func TestTempAndJunk(t *testing.T) {
 	f.age()
 	write(t, base+"/fresh/y", "y")
 	old := f.expect("temp", base+"/old", "tow")
+	if old.Agent != "claude-code" {
+		t.Fatalf("temp agent %q", old.Agent)
+	}
 	f.expect("temp", base+"/fresh", "keep")
 	f.expect("temp", base+"/checkout", "review")
 	f.expect("junk", f.repo+"/a.bak", "tow")
