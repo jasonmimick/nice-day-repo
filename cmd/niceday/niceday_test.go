@@ -1,7 +1,15 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -350,5 +358,235 @@ func TestThousandNodes(t *testing.T) {
 	again.handler().ServeHTTP(w, r)
 	if b := w.Body.String(); w.Code != 200 || !strings.Contains(b, "</html>") || strings.Contains(b, "/w/<b>") {
 		t.Fatalf("dashboard: %d", w.Code)
+	}
+}
+
+// fleet starts a server with the admin token and returns it with a client helper.
+func fleet(t *testing.T) (*server, *httptest.Server, string) {
+	t.Helper()
+	dir := t.TempDir()
+	s, err := newServer(dir, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	t.Cleanup(ts.Close)
+	return s, ts, dir
+}
+
+func do(t *testing.T, ts *httptest.Server, method, path, token, body string) int {
+	t.Helper()
+	req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	return res.StatusCode
+}
+
+func TestNodeTokens(t *testing.T) {
+	s, ts, dir := fleet(t)
+	tokA, _, err := addToken(dir, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokB, _, _ := addToken(dir, "b")
+	steps := []struct {
+		name, method, path, token, body string
+		want                            int
+	}{
+		{"node gets policy", "GET", "/v1/policy", tokA, "", 200},
+		{"node cannot put policy", "PUT", "/v1/policy", tokA, `{"mode":"tow"}`, 403},
+		{"node cannot list reports", "GET", "/v1/nodes", tokA, "", 403},
+		{"node cannot see dashboard", "GET", "/", tokA, "", 403},
+		{"node reports as itself", "POST", "/v1/report", tokA, `{"node":"a"}`, 204},
+		{"name comes from the token", "POST", "/v1/report", tokB, `{}`, 204},
+		{"node cannot report as another", "POST", "/v1/report", tokA, `{"node":"b"}`, 403},
+		{"unknown node token", "POST", "/v1/report", tokA + "x", `{"node":"a"}`, 401},
+		{"admin puts policy", "PUT", "/v1/policy", testToken, `{"mode":"observe"}`, 200},
+		{"admin lists reports", "GET", "/v1/nodes", testToken, "", 200},
+		{"admin dashboard", "GET", "/", testToken, "", 200},
+		{"admin reports for any node", "POST", "/v1/report", testToken, `{"node":"legacy"}`, 204},
+	}
+	for _, st := range steps {
+		if got := do(t, ts, st.method, st.path, st.token, st.body); got != st.want {
+			t.Errorf("%s: got %d, want %d", st.name, got, st.want)
+		}
+	}
+	s.mu.RLock()
+	if s.policy.Mode != "observe" || s.nodes["a"].Auth != "node" || s.nodes["b"].Auth != "node" || s.nodes["legacy"].Auth != "shared" {
+		t.Errorf("policy %q, nodes %+v", s.policy.Mode, s.nodes)
+	}
+	s.mu.RUnlock()
+
+	if err := revokeToken(dir, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := do(t, ts, "GET", "/v1/policy", tokA, ""); got != 401 {
+		t.Errorf("revoked token: got %d", got)
+	}
+	if got := do(t, ts, "GET", "/v1/policy", tokB, ""); got != 200 {
+		t.Errorf("other token after revoke: got %d", got)
+	}
+	newB, replaced, _ := addToken(dir, "b") // rotation replaces the old token
+	if !replaced || do(t, ts, "GET", "/v1/policy", tokB, "") != 401 || do(t, ts, "GET", "/v1/policy", newB, "") != 200 {
+		t.Error("rotating b's token did not replace the old one")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "tokens.json")); strings.Contains(string(b), newB[len(tokenPrefix)+tokenIDLen+1:]) {
+		t.Error("tokens.json holds a secret")
+	}
+	if _, _, err := addToken(dir, "admin"); err == nil {
+		t.Error(`a node token named "admin" was created`)
+	}
+}
+
+func TestAuditRecordsWhoActed(t *testing.T) {
+	_, ts, dir := fleet(t)
+	tok, _, _ := addToken(dir, "a")
+	act := `{"actions":[{"action":"tow","id":"x","kind":"worktree","path":"/w"}]}`
+	do(t, ts, "POST", "/v1/report", tok, act)
+	do(t, ts, "POST", "/v1/report", testToken, `{"node":"old",`+act[1:])
+	do(t, ts, "PUT", "/v1/policy", testToken, `{"lot_days":3}`)
+	b, _ := os.ReadFile(filepath.Join(dir, "audit.jsonl"))
+	for _, want := range []string{`"node":"a","by":"a"`, `"node":"old","by":"admin"`, `"action":"policy"`, `"action":"token-add"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("audit log lacks %s:\n%s", want, b)
+		}
+	}
+}
+
+func TestOversizedReportRejected(t *testing.T) {
+	_, ts, _ := fleet(t)
+	big := `{"node":"a","mode":"` + strings.Repeat("x", maxReportBytes) + `"}`
+	if got := do(t, ts, "POST", "/v1/report", testToken, big); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("got %d", got)
+	}
+}
+
+func TestHTTPServerLimits(t *testing.T) {
+	h := newHTTPServer(":0", http.NotFoundHandler())
+	if h.ReadTimeout == 0 || h.WriteTimeout == 0 || h.IdleTimeout == 0 || h.ReadHeaderTimeout == 0 {
+		t.Fatalf("%+v", h)
+	}
+	for addr, want := range map[string]bool{"127.0.0.1:1": true, "localhost:1": true, "[::1]:1": true, ":8484": false, "0.0.0.0:1": false, "10.0.0.1:1": false} {
+		if loopback(addr) != want {
+			t.Errorf("loopback(%q) != %v", addr, want)
+		}
+	}
+}
+
+func TestTLSRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "niceday test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, _ := x509.MarshalECPrivateKey(key)
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
+	os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)
+
+	s, err := newServer(filepath.Join(dir, "data"), testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHTTPServer(ln.Addr().String(), s.handler())
+	go h.ServeTLS(ln, certFile, keyFile)
+	defer h.Close()
+	url := "https://" + ln.Addr().String()
+
+	client, err := newClient(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &node{server: url, token: testToken, client: client}
+	var p Policy
+	if err := n.call("GET", "/v1/policy", nil, &p); err != nil || p.Mode == "" {
+		t.Fatalf("policy over TLS: %v %+v", err, p)
+	}
+	if err := n.call("POST", "/v1/report", Report{Node: "tls"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := newClient("")
+	n.client = plain
+	if err := n.call("GET", "/v1/policy", nil, &p); err == nil {
+		t.Fatal("a client without the CA trusted the server")
+	}
+}
+
+func TestAuthMustFail(t *testing.T) {
+	s, ts, dir := fleet(t)
+	tok, _, _ := addToken(dir, "a")
+	for name, token := range map[string]string{
+		"empty": "", "bare prefix": tokenPrefix, "malformed id": tokenPrefix + "zz_secret",
+		"admin hash as token": fmt.Sprintf("%x", s.adminHash), "id only": tok[:len(tokenPrefix)+tokenIDLen+1],
+	} {
+		if got := do(t, ts, "GET", "/v1/policy", token, ""); got != 401 {
+			t.Errorf("%s token: got %d", name, got)
+		}
+	}
+	// The body cannot claim the "node" auth level for a shared-token report.
+	do(t, ts, "POST", "/v1/report", testToken, `{"node":"x","auth":"node"}`)
+	s.mu.RLock()
+	if s.nodes["x"].Auth != "shared" {
+		t.Errorf("auth taken from the body: %q", s.nodes["x"].Auth)
+	}
+	s.mu.RUnlock()
+	// A corrupt tokens.json rejects every node token but leaves the admin token working.
+	os.WriteFile(filepath.Join(dir, "tokens.json"), []byte("{not json"), 0o600)
+	if got := do(t, ts, "GET", "/v1/policy", tok, ""); got != 401 {
+		t.Errorf("node token with corrupt tokens.json: got %d", got)
+	}
+	if got := do(t, ts, "GET", "/v1/policy", testToken, ""); got != 200 {
+		t.Errorf("admin token with corrupt tokens.json: got %d", got)
+	}
+}
+
+// A rotation can leave tokens.json the same size, and coarse filesystems can leave
+// its modification time unchanged. The old token must still stop working.
+func TestRotationWithUnchangedMtime(t *testing.T) {
+	dir := t.TempDir()
+	ts := &tokenStore{dir: dir}
+	for i := 0; i < 50; i++ {
+		old, _, _ := addToken(dir, "n")
+		if ts.node(old) != "n" {
+			t.Fatal("fresh token rejected")
+		}
+		st, _ := os.Stat(tokensPath(dir))
+		addToken(dir, "n")
+		os.Chtimes(tokensPath(dir), st.ModTime(), st.ModTime())
+		if ts.node(old) != "" {
+			t.Fatalf("round %d: replaced token still accepted", i)
+		}
+	}
+}
+
+func TestReportCannotForgeAuditKinds(t *testing.T) {
+	_, ts, dir := fleet(t)
+	tok, _, _ := addToken(dir, "a")
+	for _, kind := range []string{"policy", "token-revoke", ""} {
+		body := `{"actions":[{"action":"` + kind + `","id":"x"}]}`
+		if got := do(t, ts, "POST", "/v1/report", tok, body); got != 400 {
+			t.Errorf("action %q: got %d", kind, got)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "audit.jsonl"))
+	if strings.Contains(string(b), `"by":"a"`) {
+		t.Errorf("forged lines reached the audit log:\n%s", b)
 	}
 }
