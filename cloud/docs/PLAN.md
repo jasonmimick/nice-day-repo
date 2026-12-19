@@ -20,7 +20,7 @@ Change only by a PR that touches nothing else, approved by every builder it affe
 
 | File | Defines | Implemented by |
 |---|---|---|
-| `api/openapi.yaml` | Every HTTP route, schema and error | A (fleet, policy, nodes, reports, metrics, audit, sinks, org, billing), D (setup, auth, SCIM, members, invitations, API keys, SSO, domains, SCIM tokens), C (client) |
+| `api/openapi.yaml` | Every HTTP route, schema and error | A (fleet, policy, nodes, reports, metrics, audit, sinks, org, billing), D (setup, auth, `/api/v1/me`, SCIM, members, invitations, API keys, SSO, domains, SCIM tokens), C (client) |
 | `internal/store/migrations/0001_init.sql` | Schema, RLS, roles, lookup functions | A, D (new migrations only, never edit 0001) |
 | `internal/tenant/tenant.go` | `OrgID`, `FleetID`, `NodeID`, `WithOrg`, `Org` | all Go |
 | `internal/store/store.go` | `DB`, `Tx`, `Row`, `Rows`, `Migrations` | A implements; D uses |

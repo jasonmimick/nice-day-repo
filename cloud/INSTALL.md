@@ -28,6 +28,11 @@ docker compose run --rm --entrypoint cat secrets /app/niceday-setup-token
 Open http://localhost:8080/setup, paste the token, create the owner. Change the port
 with `NICEDAY_PORT=9090 docker compose up -d`.
 
+Sign-in links (magic links) are not mailed in compose unless you set
+`NICEDAY_SMTP_ADDR` and `NICEDAY_SMTP_FROM`; they are written to a file in the app
+volume instead (never to the logs). Read it with
+`docker compose cp app:/var/lib/niceday/mail/outbox.txt -`.
+
 What runs: Postgres 16, a one-off `migrate` container and the app (`cloud all`).
 Passwords are generated on first start into Docker volumes. The app connects as a
 non-superuser login, never as `postgres`. For evaluation only: one database

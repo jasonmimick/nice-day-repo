@@ -19,6 +19,7 @@ entry that supersedes it; do not edit history.
 | | - `github.com/jackc/pgx/v5`: Postgres driver/pool | `database/sql` + lib/pq (maintenance mode) | Maintained, fast, native types | |
 | | - `github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`: OIDC | | Standard, small | |
 | | - `github.com/crewjam/saml`: SAML SP | | Only maintained Go SAML SP | See D-10 |
+| | - `github.com/beevik/etree`, `github.com/russellhaering/goxmldsig`: transitive deps of crewjam/saml, imported directly by `internal/identity` only (read InResponseTo and check the assertion signature; test IdP signing) | | Already in the build through crewjam | |
 | | - Cloud SDKs (`aws-sdk-go-v2`, `cloud.google.com/go/...`, `azure-sdk-for-go`): only under `internal/cloud/<provider>` | | Keeps the rest portable and the import graph honest | |
 | | - `github.com/stripe/stripe-go`: only under `internal/billing/stripe` | raw HTTP | Webhook signature + idempotency helpers | |
 | D-12 | **Migrations: embedded SQL files + a small in-house migrator** (`internal/store`) | golang-migrate; Atlas | One table of applied versions, `embed.FS`, a lock via `pg_advisory_lock`; no extra dep | We write ~100 lines |

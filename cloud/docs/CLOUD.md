@@ -29,7 +29,21 @@ name), never secret values. Terraform outputs and the one-click templates feed t
 | `NICEDAY_AUDIT_BUCKET` | worker | our Object Lock archive bucket |
 | `NICEDAY_SETUP_TOKEN_SECRET` | api | secret holding the first-run setup token |
 | `NICEDAY_PUBLIC_URL`, `NICEDAY_INGEST_URL` | api | URLs shown in the console and the enroll command |
-| `NICEDAY_WEB_DIR` | api, all | console static files (in the image) |
+| `NICEDAY_WEB_DIR` | api, all | console static files (in the image); also `--web-dir`. Any GET that is not an API route gets the file or `index.html` (SPA); a missing `/assets/*` is 404 |
+| `NICEDAY_PATH_KEY_SECRET` | api, ingest | secret holding the cell path key (32 random bytes, hex) for `path_mode: hashed`; per-org key = HMAC-SHA256(secret, "niceday-path-key:" + org). Created once by every template; never rotate it (stored hashes would change) |
+| `NICEDAY_ADMIN_EMAIL` | api | self-managed: the only `admin_email` that `POST /setup` accepts (filled in when omitted) |
+| `NICEDAY_CLIENT_IP_HEADER` | api, ingest | header whose right-most entry is the client address (the hop the platform's load balancer appended): `X-Forwarded-For` behind ALB, Cloud Run, Container Apps; `X-Niceday-Viewer-Ip` behind the CloudFront function. Unset: the TCP peer |
+| `NICEDAY_QUEUE_PREFIX`, `NICEDAY_GCP_PROJECT`, `NICEDAY_AZURE_KEY_VAULT_URL`, `NICEDAY_AZURE_STORAGE_ACCOUNT`, `NICEDAY_AZURE_SERVICEBUS_NAMESPACE` | per provider | read by `internal/cloud/<provider>` (see each package's doc) |
+| `NICEDAY_LOCAL_DIR`, `NICEDAY_SECRETS_DIR` | local | state dir (objects, `kms.key`; default `/var/lib/niceday`) and secret files dir (default `/run/secrets`, then `NICEDAY_SECRET_<NAME>` env vars) |
+| `NICEDAY_SMTP_ADDR`, `NICEDAY_SMTP_FROM`, `NICEDAY_SMTP_USER`, `NICEDAY_SMTP_PASSWORD_SECRET` | api, all | sign-in mail over SMTP (`host:port`; 465 is implicit TLS, other ports need STARTTLS unless loopback); the password is a secret name |
+| `NICEDAY_MAIL_FILE` | api, all | dev mailer (compose, tests): append sign-in mail to this file (0600) instead of sending; never logged. Without SMTP or this, mail is dropped with a warning |
+| `NICEDAY_SSO_ALLOW_PRIVATE_NETWORKS` | api | `true` lets OIDC discovery / SAML metadata reach private addresses (self-managed with an internal IdP) |
+| `NICEDAY_BILLING` | api, worker | `none` (default), `fake`, `stripe`, `aws_marketplace` |
+
+`NICEDAY_CELL` `us` or `eu` is a hosted cell (`/auth/signup` on, `/setup` off);
+`self` is self-managed (the opposite). `NICEDAY_PUBLIC_URL` must be https, except
+`http://localhost` / loopback, which also drops the Secure cookie flag. Every role
+answers `GET /healthz` on `NICEDAY_ADDR`, the worker included.
 
 `cloud migrate up` is idempotent and safe to run on every deploy. `cloud retention`
 runs daily as a scheduled task (EventBridge schedule, Cloud Scheduler + Cloud Run job,
@@ -102,11 +116,13 @@ Outputs: `ConsoleURL`, `IngestURL` (same host as the console, path `/v1/*`, when
 ### First-run setup (all paths)
 
 1. Open `ConsoleURL/setup`; paste the setup token from the secret manager (compose:
-   printed once in the logs).
-2. The owner account is created for `AdminEmail`. Choose how people sign in: an OIDC
-   or SAML provider, or SMTP settings for magic links. Setup cannot finish without
-   one, so there is no password to forget.
-3. Break glass: rotate the setup-token secret and open `/setup` again (audited).
+   `docker compose run --rm --entrypoint cat secrets /app/niceday-setup-token`).
+2. The owner account is created for `AdminEmail` (`NICEDAY_ADMIN_EMAIL`) and signed
+   in. Setup runs once (`409` afterwards). Then set up sign-in for everyone else:
+   an OIDC or SAML provider (Settings > SSO), or SMTP for magic links
+   (`NICEDAY_SMTP_*`). There is no password to forget.
+3. Break glass: owners can always get a magic link, even when SSO is enforced
+   (session `via=break_glass`, audited `auth.break_glass`); this needs working mail.
 
 ## AWS (hosted SaaS reference)
 

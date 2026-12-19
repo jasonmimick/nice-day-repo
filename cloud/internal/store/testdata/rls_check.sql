@@ -202,4 +202,30 @@ DO $$ BEGIN
 END $$;
 RESET ROLE;
 
+-- 12 (builder D, D-8). Identity tables are tenant-scoped; magic_links is
+-- reachable only through magic_link_create / magic_link_consume.
+SET ROLE nd_check_app;
+BEGIN; SET LOCAL app.org_id = '11111111-1111-1111-1111-111111111111';
+INSERT INTO saml_replay (org_id, assertion_id, expires_at) VALUES (app_org(), 'assert-1', now() + interval '1 hour');
+INSERT INTO scim_groups (org_id, display_name) VALUES (app_org(), 'Platform');
+COMMIT;
+BEGIN; SET LOCAL app.org_id = '22222222-2222-2222-2222-222222222222';
+DO $$ BEGIN
+  IF (SELECT count(*) FROM saml_replay) <> 0 THEN RAISE 'FAIL: B sees A saml_replay'; END IF;
+  IF (SELECT count(*) FROM scim_groups) <> 0 THEN RAISE 'FAIL: B sees A scim_groups'; END IF;
+  IF (SELECT count(*) FROM scim_group_members) <> 0 THEN RAISE 'FAIL: B sees A scim_group_members'; END IF;
+  IF (SELECT count(*) FROM sso_login_states) <> 0 THEN RAISE 'FAIL: B sees A sso_login_states'; END IF;
+  INSERT INTO saml_replay (org_id, assertion_id, expires_at)
+    VALUES ('11111111-1111-1111-1111-111111111111', 'assert-2', now() + interval '1 hour');
+  RAISE 'FAIL: cross-tenant saml_replay insert allowed';
+EXCEPTION WHEN insufficient_privilege THEN NULL;
+END $$;
+COMMIT;
+DO $$ BEGIN
+  PERFORM count(*) FROM magic_links;
+  RAISE 'FAIL: app reads magic_links directly';
+EXCEPTION WHEN insufficient_privilege THEN NULL;
+END $$;
+RESET ROLE;
+
 SELECT 'rls_check: all checks passed' AS result;
