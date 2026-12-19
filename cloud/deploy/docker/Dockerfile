@@ -24,6 +24,8 @@ COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/cloud ./cmd/cloud
+# Amazon RDS CA bundle for sslmode=verify-full (AWS templates set sslrootcert to it).
+ADD --chmod=0444 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /out/etc/ssl/certs/rds-global-bundle.pem
 # Writable state dir for NICEDAY_CLOUD=local (objects, KMS key file), owned by nonroot.
 RUN mkdir -p /out/var/lib/niceday && chown 65532:65532 /out/var/lib/niceday && chmod 700 /out/var/lib/niceday
 
@@ -32,6 +34,7 @@ LABEL org.opencontainers.image.source="https://github.com/jasonmimick/nice-day-r
       org.opencontainers.image.title="niceday-cloud" \
       org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /out/cloud /usr/local/bin/cloud
+COPY --from=build /out/etc/ssl/certs/rds-global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem
 COPY --from=build --chown=65532:65532 /out/var/lib/niceday /var/lib/niceday
 COPY --from=web /src/web/dist /srv/web
 ENV NICEDAY_ADDR=:8080 \
