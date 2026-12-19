@@ -83,7 +83,7 @@ func (r redactor) reason(s string, it Item) string {
 				s = strings.ReplaceAll(s, p, base(p))
 			}
 		}
-		if strings.Contains(s, "/") {
+		if strings.Contains(s, "/") || strings.Contains(s, "\\") {
 			return "(reason hidden: path_mode hashed)"
 		}
 	case PathNone:

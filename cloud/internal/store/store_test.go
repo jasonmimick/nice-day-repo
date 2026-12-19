@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/jasonmimick/nice-day-repo/cloud/internal/redact"
@@ -66,6 +67,19 @@ func TestOpenRefusesUnsafeLogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
+	// The worker login is refused unless asked for (api and ingest, D-26).
+	if _, err := store.Open(ctx, env.Worker, store.Options{}); !errors.Is(err, store.ErrUnsafeLogin) {
+		t.Fatalf("worker login accepted for api/ingest: %v", err)
+	}
+	// A member of the owner role inherits the owner's RLS exemption.
+	ou, _ := url.Parse(env.Owner.Reveal())
+	owner := ou.User.Username()
+	member := "nd_test_om_" + strings.TrimPrefix(owner, "nd_owner_")
+	env.ExecSuper(t, `CREATE ROLE `+member+` LOGIN PASSWORD 'x'`)
+	env.ExecSuper(t, `GRANT `+owner+` TO `+member)
+	if _, err := store.Open(ctx, replaceUser(t, env.API.Reveal(), member, "x"), store.Options{}); !errors.Is(err, store.ErrUnsafeLogin) {
+		t.Fatalf("member of the owner role accepted: %v", err)
+	}
 	// A superuser is refused (only testable with the private server).
 	env.ExecSuper(t, `DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'nd_test_super') THEN
 		CREATE ROLE nd_test_super LOGIN SUPERUSER PASSWORD 'x'; END IF; END $$`)

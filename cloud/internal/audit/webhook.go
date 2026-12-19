@@ -48,7 +48,8 @@ var blocked = func() []netip.Prefix {
 	for _, s := range []string{
 		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24",
 		"203.0.113.0/24", "240.0.0.0/4", "255.255.255.255/32", "169.254.0.0/16", // incl. 169.254.169.254
-		"fd00:ec2::254/128", "64:ff9b::/96", "2001:db8::/32", "fc00::/7",
+		"fd00:ec2::254/128", "64:ff9b::/96", "64:ff9b:1::/48", "2001:db8::/32", "fc00::/7",
+		"100::/64", "2001::/32", "2002::/16", // discard-only; Teredo and 6to4 embed IPv4 addresses
 	} {
 		ps = append(ps, netip.MustParsePrefix(s))
 	}
@@ -59,7 +60,10 @@ var blocked = func() []netip.Prefix {
 // public IP, no credentials in it, and every resolved address public.
 func CheckWebhookURL(ctx context.Context, raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
+	// No credentials in the URL, query included: the URL is shown in sink
+	// lists and written to the audit log; tokens go in the sink secret.
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" ||
+		u.RawQuery != "" || u.ForceQuery {
 		return ErrUnsafeURL
 	}
 	host := u.Hostname()
@@ -193,8 +197,11 @@ func (wh *Webhook) Deliver(ctx context.Context, org tenant.OrgID, batch []Stored
 	req.Header.Set("User-Agent", "niceday-cloud-webhook")
 	if !wh.Secret.Empty() {
 		req.Header.Set("X-Niceday-Signature", Sign(wh.Secret, now(), body.Bytes()))
-		if wh.Format == "splunk_hec" {
+		switch wh.Format {
+		case "splunk_hec":
 			req.Header.Set("Authorization", "Splunk "+wh.Secret.Reveal())
+		case "datadog":
+			req.Header.Set("DD-API-KEY", wh.Secret.Reveal())
 		}
 	}
 	c := wh.Client

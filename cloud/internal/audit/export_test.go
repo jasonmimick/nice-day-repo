@@ -156,6 +156,20 @@ func TestExport(t *testing.T) {
 	if _, ok := objs.objs["cust/nd/niceday-verify.txt"]; !ok {
 		t.Fatal("verify file overwritten")
 	}
+	// The bucket owner removes the verify file: later exports to it stop, even
+	// though the sink was verified once.
+	delete(objs.objs, "cust/nd/niceday-verify.txt")
+	db.InTenant(ctx, func(ctx context.Context, tx store.Tx) error {
+		_, err := ap.Append(ctx, tx, audit.Event{Actor: audit.Actor{Type: audit.ActorSystem, ID: "t", Label: "t"}, Action: "test.v"})
+		return err
+	})
+	if err := x.Export(ctx); err == nil || !strings.Contains(err.Error(), "not verified") {
+		t.Fatalf("export to a bucket whose verify file is gone: %v", err)
+	}
+	objs.Put(context.Background(), "cust", "nd/niceday-verify.txt", strings.NewReader("tok-1\n"), cloud.PutOptions{})
+	if err := x.Export(ctx); err != nil {
+		t.Fatal(err)
+	}
 	// A failing webhook records the error; after FailAfter it is disabled and audited.
 	mu.Lock()
 	fail = true
@@ -190,13 +204,27 @@ func TestExport(t *testing.T) {
 func TestWebhookURLCheck(t *testing.T) {
 	ctx := context.Background()
 	for _, u := range []string{"http://example.com/x", "https://127.0.0.1/x", "https://169.254.169.254/latest", "https://10.1.2.3/",
-		"https://[::1]/", "https://localhost/", "https://user:pw@example.com/", "https://metadata.google.internal/", "https://[fd00:ec2::254]/"} {
+		"https://[::1]/", "https://localhost/", "https://user:pw@example.com/", "https://metadata.google.internal/", "https://[fd00:ec2::254]/",
+		"https://8.8.8.8/hook?dd-api-key=secret", "https://8.8.8.8/hook?", "https://[2002:a00:1::]/", "https://[64:ff9b:1::a00:1]/"} {
 		if err := audit.CheckWebhookURL(ctx, u); err == nil {
 			t.Errorf("%s accepted", u)
 		}
 	}
 	if err := audit.CheckWebhookURL(ctx, "https://8.8.8.8/hook"); err != nil {
 		t.Errorf("public IP refused: %v", err)
+	}
+	// Datadog and Splunk HEC get the sink secret in their auth header.
+	hdr := make(chan http.Header, 2)
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hdr <- r.Header.Clone() }))
+	defer hs.Close()
+	for _, c := range []struct{ format, key, want string }{{"datadog", "DD-API-KEY", "s3cret-s3cret-s3"}, {"splunk_hec", "Authorization", "Splunk s3cret-s3cret-s3"}} {
+		wh := &audit.Webhook{URL: hs.URL, Format: c.format, Secret: "s3cret-s3cret-s3", Client: audit.SafeClient(true)}
+		if err := wh.Deliver(ctx, "o", []audit.Stored{{}}); err != nil {
+			t.Fatal(err)
+		}
+		if h := <-hdr; h.Get(c.key) != c.want {
+			t.Errorf("%s: %s = %q", c.format, c.key, h.Get(c.key))
+		}
 	}
 	// The safe client refuses to connect to loopback even if a URL got through.
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))

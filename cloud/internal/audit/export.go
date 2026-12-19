@@ -237,10 +237,15 @@ func (x *Exporter) build(ctx context.Context, org tenant.OrgID, s sinkRow, head 
 		case "azblob":
 			bucket = str("account") + "/" + str("container")
 		}
-		if s.kind != "s3" && s.verifiedAt == nil {
+		// gcs and azblob have no external id: the verify file is checked before
+		// every export (docs/ARCHITECTURE.md), so a bucket owner who removes it
+		// stops further writes, not only the first.
+		if s.kind != "s3" {
 			if !CheckVerifyFile(ctx, x.Objects, bucket, str("prefix"), str("verify_token")) {
 				return nil, fmt.Errorf("not verified: write the verify token to %s/%s", strings.Trim(str("prefix"), "/"), VerifyFile)
 			}
+		}
+		if s.kind != "s3" && s.verifiedAt == nil {
 			if err := x.DB.InTenant(ctx, func(ctx context.Context, tx store.Tx) error {
 				_, err := tx.Exec(ctx, `UPDATE audit_sinks SET verified_at = now() WHERE org_id = $1 AND id = $2`, string(org), s.id)
 				return err

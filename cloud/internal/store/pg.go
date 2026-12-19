@@ -36,6 +36,10 @@ type Options struct {
 	// AllowRetention permits a login that is a member of niceday_retention
 	// (only `cloud retention` sets it).
 	AllowRetention bool
+	// AllowWorker permits a login that is a member of niceday_worker (the
+	// worker, and `cloud all` without a separate worker login). api and ingest
+	// leave it false: the worker functions read every org's outbox (D-26).
+	AllowWorker bool
 	// SkipSafetyCheck is for the migrate role, which connects as the owner.
 	SkipSafetyCheck bool
 }
@@ -69,7 +73,7 @@ func Open(ctx context.Context, url redact.Secret, o Options) (*PG, error) {
 		db.log = slog.Default()
 	}
 	if !o.SkipSafetyCheck {
-		if err := db.checkLogin(ctx, o.AllowRetention); err != nil {
+		if err := db.checkLogin(ctx, o); err != nil {
 			pool.Close()
 			return nil, err
 		}
@@ -77,15 +81,20 @@ func Open(ctx context.Context, url redact.Secret, o Options) (*PG, error) {
 	return db, nil
 }
 
-func (db *PG) checkLogin(ctx context.Context, allowRetention bool) error {
-	var super, bypass, owns, retention bool
+func (db *PG) checkLogin(ctx context.Context, o Options) error {
+	var super, bypass, owns, retention, worker bool
 	var user string
+	// Owning a table, or being a member of its owner (inherited or through SET
+	// ROLE), exempts a login from row-level security, so membership counts.
 	err := db.pool.QueryRow(ctx, `
 		SELECT current_user, r.rolsuper, r.rolbypassrls,
-		       EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tableowner = current_user),
+		       EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public'
+		                 AND pg_has_role(current_user, tableowner, 'MEMBER')),
 		       EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'niceday_retention')
-		         AND pg_has_role(current_user, 'niceday_retention', 'MEMBER')
-		FROM pg_roles r WHERE r.rolname = current_user`).Scan(&user, &super, &bypass, &owns, &retention)
+		         AND pg_has_role(current_user, 'niceday_retention', 'MEMBER'),
+		       EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'niceday_worker')
+		         AND pg_has_role(current_user, 'niceday_worker', 'MEMBER')
+		FROM pg_roles r WHERE r.rolname = current_user`).Scan(&user, &super, &bypass, &owns, &retention, &worker)
 	if err != nil {
 		return fmt.Errorf("store: check login: %w", scrub(err))
 	}
@@ -95,9 +104,11 @@ func (db *PG) checkLogin(ctx context.Context, allowRetention bool) error {
 	case bypass:
 		return fmt.Errorf("%w: %s has BYPASSRLS", ErrUnsafeLogin, user)
 	case owns:
-		return fmt.Errorf("%w: %s owns tables; row-level security does not apply to owners", ErrUnsafeLogin, user)
-	case retention && !allowRetention:
+		return fmt.Errorf("%w: %s owns tables or is a member of their owner; row-level security does not apply to owners", ErrUnsafeLogin, user)
+	case retention && !o.AllowRetention:
 		return fmt.Errorf("%w: %s is a member of niceday_retention", ErrUnsafeLogin, user)
+	case worker && !o.AllowWorker:
+		return fmt.Errorf("%w: %s is a member of niceday_worker; only the worker login may be", ErrUnsafeLogin, user)
 	}
 	return nil
 }

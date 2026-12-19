@@ -63,6 +63,13 @@ func TestRoles(t *testing.T) {
 	if err := run(ctx, []string{"retention"}, get, log); err != nil {
 		t.Fatalf("retention: %v", err)
 	}
+	// The worker login (niceday_worker) is refused for api and ingest (D-26).
+	vars["NICEDAY_DB_SECRET"] = "worker"
+	for _, role := range []string{"api", "ingest"} {
+		if err := run(sctx, []string{role}, get, log); err == nil || !strings.Contains(err.Error(), "unsafe") {
+			t.Fatalf("%s as worker: %v", role, err)
+		}
+	}
 	// cloud all: api + ingest + worker.
 	vars["NICEDAY_DB_SECRET"] = "api"
 	vars["NICEDAY_PATH_KEY_SECRET"] = "pathkey"

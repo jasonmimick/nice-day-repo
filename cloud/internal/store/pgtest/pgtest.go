@@ -187,6 +187,21 @@ func setup(super string, stop func()) (*Env, error) {
 			return nil, fmt.Errorf("pgtest: %w", err)
 		}
 	}
+	// The niceday_* group roles are cluster-wide. On a shared server
+	// (NICEDAY_TEST_PG) an earlier test database's owner created them, and under
+	// Postgres 16 only a role's creator (or a holder of ADMIN) may grant it, so
+	// give this database's owner ADMIN on any that already exist.
+	for _, g := range []string{"niceday_app", "niceday_worker", "niceday_retention"} {
+		var exists bool
+		if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, g).Scan(&exists); err != nil {
+			return nil, fmt.Errorf("pgtest: %w", err)
+		}
+		if exists {
+			if _, err := conn.Exec(ctx, fmt.Sprintf(`GRANT %s TO %s WITH ADMIN OPTION`, g, owner)); err != nil {
+				return nil, fmt.Errorf("pgtest: %w", err)
+			}
+		}
+	}
 	e := &Env{
 		Owner:     withUser(super, owner, ownerPW, db),
 		API:       withUser(super, "nd_api_"+sfx, randHex(16), db),
@@ -225,7 +240,7 @@ func (e *Env) Open(t testing.TB) *store.PG {
 // OpenWorker opens the worker login.
 func (e *Env) OpenWorker(t testing.TB) *store.PG {
 	t.Helper()
-	db, err := store.Open(context.Background(), e.Worker, store.Options{MaxConns: 4})
+	db, err := store.Open(context.Background(), e.Worker, store.Options{MaxConns: 4, AllowWorker: true})
 	if err != nil {
 		t.Fatal(err)
 	}

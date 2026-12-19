@@ -139,7 +139,10 @@ func serve(ctx context.Context, c config, role string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	db, err := openDB(ctx, prov, c.DBSecret, "NICEDAY_DB_SECRET", store.Options{Logger: log})
+	// Only the worker login may be in niceday_worker (D-26); `cloud all` without
+	// a separate worker login runs the worker on this one.
+	allowWorker := role == "worker" || (role == "all" && c.WorkerDBSecret == "")
+	db, err := openDB(ctx, prov, c.DBSecret, "NICEDAY_DB_SECRET", store.Options{Logger: log, AllowWorker: allowWorker})
 	if err != nil {
 		return err
 	}
@@ -179,7 +182,7 @@ func serve(ctx context.Context, c config, role string, log *slog.Logger) error {
 	if role == "worker" || role == "all" {
 		wdb := db
 		if role == "all" && c.WorkerDBSecret != "" {
-			if wdb, err = openDB(ctx, prov, c.WorkerDBSecret, "NICEDAY_WORKER_DB_SECRET", store.Options{Logger: log}); err != nil {
+			if wdb, err = openDB(ctx, prov, c.WorkerDBSecret, "NICEDAY_WORKER_DB_SECRET", store.Options{Logger: log, AllowWorker: true}); err != nil {
 				return err
 			}
 			defer wdb.Close()
