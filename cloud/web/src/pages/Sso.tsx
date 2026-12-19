@@ -236,7 +236,7 @@ function Domains({ org, settings, onReload }: { org: string; settings: Settings;
       <p className="muted small">People with these email domains are routed to your identity provider. Prove you own a domain with a DNS TXT record.</p>
       <ul className="rows">
         {(settings.domains ?? []).map((d) => (
-          <li key={d.domain} className="row">
+          <li key={d.domain} className="row domain-row">
             <div className="row-main">
               <span className="row-title">
                 {d.domain} <span className={`badge ${d.verified ? 'status-active' : 'status-stale'}`}>{d.verified ? 'verified' : 'not verified'}</span>

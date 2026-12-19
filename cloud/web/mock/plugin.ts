@@ -26,12 +26,12 @@ export function mockApi(): Plugin {
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
         const url = req.url ?? '/'
         const isApi = url.startsWith('/api/') || url.startsWith('/auth/') || url === '/healthz' || (url.startsWith('/setup') && req.method === 'POST')
-        if (!isApi) return next()
         if (url === '/__mock/reset') {
           mock.reset()
           res.statusCode = 204
           return res.end()
         }
+        if (!isApi) return next()
         try {
           const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req)
           const headers: Record<string, string | undefined> = {}

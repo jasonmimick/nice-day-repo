@@ -65,6 +65,7 @@ export function Audit() {
         </a>
       </PageHeader>
       <Verify />
+      <Sinks />
 
       <form className="filters card" onSubmit={apply} aria-label="Filter audit events">
         <div className="field inline">
@@ -175,7 +176,6 @@ export function Audit() {
         </button>
       )}
 
-      <Sinks />
     </>
   )
 }
