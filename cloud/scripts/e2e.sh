@@ -45,8 +45,8 @@ asdb() {
 
 cleanup() {
   st=$?
-  [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null && wait "$APP_PID" 2>/dev/null || true
-  [ -d "$WORK/pg" ] && asdb "'$PGBIN/pg_ctl' -D '$WORK/pg' -m fast -w stop" >/dev/null 2>&1 || true
+  if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null; wait "$APP_PID" 2>/dev/null || true; fi
+  if [ -d "$WORK/pg" ]; then asdb "'$PGBIN/pg_ctl' -D '$WORK/pg' -m fast -w stop" >/dev/null 2>&1 || true; fi
   if [ "${E2E_KEEP:-}" = 1 ]; then echo "kept $WORK"; else rm -rf "$WORK"; fi
   exit $st
 }
@@ -127,7 +127,7 @@ grep -q "$LINK" "$WORK/app.log" && fail "sign-in link written to the log"
 # GET never signs in (mail scanners): HTML confirm page, or JSON for scripts.
 curl -sS "$LINK" | grep -q '<form method="post"' || fail "magic GET is not a confirm page"
 CONFIRM=$(curl -sS -c "$JAR" -H 'Accept: application/json' "$LINK" | jq -r .confirm)
-[ -n "$CONFIRM" ] && [ "$CONFIRM" != null ] || fail "no confirm value"
+if [ -z "$CONFIRM" ] || [ "$CONFIRM" = null ]; then fail "no confirm value"; fi
 # A POST without the confirm cookie is refused (login CSRF).
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$J" --data "{\"confirm\":\"$CONFIRM\"}" "$LINK")
 [ "$code" = 403 ] || fail "POST without confirm cookie: $code"
@@ -140,7 +140,7 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -X POST -H "$J" -H "Ori
 ME=$(api GET /api/v1/me)
 CSRF=$(echo "$ME" | jq -r .csrf)
 ORG=$(echo "$ME" | jq -r .org.slug)
-[ "$ORG" = acme ] && [ "$(echo "$ME" | jq -r .role)" = owner ] || fail "me: $ME"
+if [ "$ORG" != acme ] || [ "$(echo "$ME" | jq -r .role)" != owner ]; then fail "me: $ME"; fi
 echo "signed in as owner of $ORG"
 
 say "fleet, enroll"
@@ -222,7 +222,7 @@ if [ -n "$WEB_ARGS" ]; then
   H="$WORK/h"
   for p in / /setup /login /fleets/ci/nodes/build-07; do
     code=$(curl -sS -D "$H" -o "$WORK/page" -w '%{http_code}' "$BASE$p")
-    [ "$code" = 200 ] && grep -q '<div id="root">' "$WORK/page" || fail "GET $p: $code"
+    if [ "$code" != 200 ] || ! grep -q '<div id="root">' "$WORK/page"; then fail "GET $p: $code"; fi
     grep -qi "^content-security-policy: default-src 'self'; script-src 'self'; style-src 'self'" "$H" || fail "CSP on $p"
   done
   asset=$(grep -o '/assets/[^"]*\.js' "$WORK/page" | head -n1)

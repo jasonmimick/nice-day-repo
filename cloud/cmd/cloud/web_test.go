@@ -74,9 +74,9 @@ func TestClientIP(t *testing.T) {
 	}{
 		{nil, "10.0.0.9:1234"},
 		{[]string{"203.0.113.7"}, "203.0.113.7:0"},
-		{[]string{"1.1.1.1, 203.0.113.7"}, "203.0.113.7:0"},     // left entries are client-supplied
+		{[]string{"1.1.1.1, 203.0.113.7"}, "203.0.113.7:0"},        // left entries are client-supplied
 		{[]string{"1.1.1.1", "198.51.100.2 , "}, "198.51.100.2:0"}, // last header, last non-empty hop
-		{[]string{"203.0.113.7, evil"}, "10.0.0.9:1234"},         // malformed trusted hop: keep RemoteAddr
+		{[]string{"203.0.113.7, evil"}, "10.0.0.9:1234"},           // malformed trusted hop: keep RemoteAddr
 		{[]string{"2001:db8::1"}, "[2001:db8::1]:0"},
 	} {
 		r := httptest.NewRequest("GET", "/", nil)
