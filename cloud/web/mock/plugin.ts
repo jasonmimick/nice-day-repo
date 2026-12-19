@@ -3,7 +3,7 @@
 // origin as the console, so `npm run dev:mock` needs no backend.
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
-import { createMock } from './handlers'
+import { createMock } from './handlers.ts'
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {

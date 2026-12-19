@@ -6,7 +6,7 @@
 // CSRF header + JSON content type on mutations, 404 for another org's slug,
 // secrets returned once, policy limited to the six OSS fields.
 import type { components } from '../src/api/schema'
-import { seed, type State } from './data'
+import { seed, type State } from './data.ts'
 
 type S = components['schemas']
 

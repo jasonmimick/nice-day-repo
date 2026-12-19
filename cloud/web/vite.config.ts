@@ -2,7 +2,7 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import { mockApi } from './mock/plugin'
+import { mockApi } from './mock/plugin.ts'
 
 // `vite --mode mock` serves the console with an in-memory API (mock/), no backend.
 // `vite` (dev) proxies API calls to a local `cloud all` on :8080.
