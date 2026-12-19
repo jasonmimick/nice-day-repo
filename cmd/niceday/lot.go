@@ -69,6 +69,9 @@ func (l Lot) Tow(s *Scanner, it Item) (Entry, error) {
 		return Entry{}, errors.New("cannot list running processes, so nothing can be towed safely")
 	}
 	it = s.recheck(it)
+	if s.claimsErr != nil {
+		return Entry{}, fmt.Errorf("claims are unknown, so nothing can be towed safely: %w", s.claimsErr)
+	}
 	if it.Verdict != "tow" {
 		return Entry{}, fmt.Errorf("skipped: %s", it.Reason)
 	}

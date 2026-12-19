@@ -1,6 +1,7 @@
 # Design: agent integrations
 
-Status: draft for review. Nothing here is built.
+Status: Core 1 (claims) and Core 2 (MCP server) are built. The adapters are a draft
+for review.
 
 ## Problem
 
@@ -19,7 +20,7 @@ with them replaces the guess with a fact, and puts the tool where people run age
 
 **Recommended: 3.** The tradeoff is that the core must settle before the adapters do.
 
-## Core 1: claims
+## Core 1: claims (built)
 
 - `niceday claim <path> --by <agent>` records that something is in use.
 - `niceday done <path>` records that its owner has finished.
@@ -33,7 +34,27 @@ with them replaces the guess with a fact, and puts the tool where people run age
 `done` never skips a safety check. Uncommitted work still goes to review. Claims are
 small local files, so both commands are fast enough for hooks with short time limits.
 
-## Core 2: MCP server
+As built:
+
+- `niceday claim <path> --by <agent> [--ttl 24h]`, `niceday done <path> [--by <agent>]`,
+  `niceday claims [--json]`. Neither command scans; each writes one file.
+- One JSON file per path in `~/.niceday/claims`, named by a hash of the resolved
+  absolute path, written to a temp file and renamed. Claiming again renews and
+  replaces; `claim` after `done` makes the path claimed again.
+- A claim covers the path and everything under it. A live claim on something inside
+  an item also keeps the item, since towing would move the claimed part.
+- The TTL is at most 30 days; use a `.niceday-keep` file to keep something for good.
+  A `done` record lapses after 7 days. Expired records are deleted when a claim is
+  written or the claims are listed, under a lock that writers also take.
+- A `done` record is ignored once the item is used after it, since someone went back
+  to work.
+- If the claims cannot be read (an unreadable folder or file), nothing is towed.
+- The check before each tow reads the claims again, so a claim made after the scan
+  still stops the tow.
+- Claims apply to worktrees, ghosts, temp folders and scratch files. Branches are not
+  paths and are not covered.
+
+## Core 2: MCP server (built)
 
 `niceday mcp` runs a local stdio server from the same binary.
 
@@ -48,6 +69,27 @@ small local files, so both commands are fast enough for hooks with short time li
 - There is no `crush` tool. An agent can never permanently delete through MCP.
 - Folders are fixed when the server starts. An agent cannot widen them.
 - An agent cannot tow an item whose verdict is `review`.
+
+As built: `niceday mcp [folder...] [--config file]` speaks JSON-RPC 2.0 as
+newline-delimited JSON on stdin and stdout (`initialize`, `notifications/initialized`,
+`tools/list`, `tools/call`, `ping`). Logs go to stderr. Every path argument must be
+absolute and inside the folders; anything else is refused. `scan` only returns items
+inside the folders, so temp folders matched elsewhere (such as `/tmp/claude-*`) are
+left to the CLI. `tow` takes `paths` (and `branches` as repo and name), scans again,
+and checks each item once more before moving it; `release` only restores items that
+came from the folders.
+
+Client config:
+
+```sh
+claude mcp add niceday -- niceday mcp ~/code
+```
+
+Other clients use the same command in their JSON config:
+
+```json
+{"mcpServers": {"niceday": {"command": "niceday", "args": ["mcp", "/home/me/code"]}}}
+```
 
 ## Adapters
 
@@ -75,7 +117,7 @@ Notes:
 
 ## Order
 
-1. Claims and the MCP server
+1. Claims and the MCP server (built)
 2. Claude Code plugin
 3. Herdr plugin
 4. Claude app view with the receipt

@@ -35,11 +35,16 @@ type Scanner struct {
 	cwds []string
 	// live is false when running processes could not be listed; then nothing is towed.
 	live bool
+	// claims are the unexpired claims, read when the scan starts and again at recheck.
+	claims []Claim
+	// claimsErr is set when the claims could not be read; then nothing is towed.
+	claimsErr error
 }
 
 func newScanner(cfg Config) *Scanner {
 	s := &Scanner{cfg: cfg, now: time.Now()}
 	s.cwds, s.live = liveCwds()
+	s.claims, s.claimsErr = activeClaims(s.now)
 	return s
 }
 
@@ -170,7 +175,7 @@ func (s *Scanner) Scan(roots []string) []Item {
 			}
 		}
 		for i := range items {
-			s.claimed(&items[i])
+			s.sharedRegistration(&items[i])
 		}
 	}
 	for _, g := range s.cfg.TempGlobs {
@@ -247,6 +252,10 @@ func (s *Scanner) checkWorktree(repo string, w worktree) Item {
 		it.set("keep", "locked with git worktree lock")
 		return it
 	}
+	if c, ok := s.claimed(w.Path); ok {
+		it.set("keep", claimReason(c))
+		return it
+	}
 	if it.Kind == "worktree" {
 		// The folder must point back to this registration; otherwise git status would
 		// describe another worktree, or the folder is a clone that replaced it.
@@ -262,7 +271,7 @@ func (s *Scanner) checkWorktree(repo string, w worktree) Item {
 	}
 	if it.Kind == "ghost" {
 		switch {
-		case !s.idle(&it, s.cfg.Policy.WorktreeIdleHours):
+		case !s.idle(&it, s.idleHours(&it, s.cfg.Policy.WorktreeIdleHours)):
 		case !onSomeBranch(repo, w.Head):
 			it.set("review", "folder is gone and its commits are on no branch")
 		default:
@@ -283,7 +292,7 @@ func (s *Scanner) checkWorktree(repo string, w worktree) Item {
 	case s.inUse(w.Path):
 		it.set("keep", "a running process is using it")
 		return it
-	case !s.idle(&it, s.cfg.Policy.WorktreeIdleHours):
+	case !s.idle(&it, s.idleHours(&it, s.cfg.Policy.WorktreeIdleHours)):
 		return it
 	}
 	for _, f := range []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"} {
@@ -395,7 +404,9 @@ func (s *Scanner) junk(repo string) []Item {
 			continue
 		}
 		it := Item{Kind: "junk", Path: p, Repo: repo, Bytes: i.Size(), Last: i.ModTime()}
-		if s.idle(&it, s.cfg.Policy.JunkIdleHours) {
+		if c, ok := s.claimed(p); ok {
+			it.set("keep", claimReason(c))
+		} else if s.idle(&it, s.idleHours(&it, s.cfg.Policy.JunkIdleHours)) {
 			it.set("tow", "untracked scratch file")
 		}
 		items = append(items, it)
@@ -419,6 +430,10 @@ func (s *Scanner) checkTemp(p string) Item {
 		it.set("keep", "owned by another user")
 		return it
 	}
+	if c, ok := s.claimed(p); ok {
+		it.set("keep", claimReason(c))
+		return it
+	}
 	t := walk(p)
 	it.Bytes, it.Last = t.bytes, later(it.Last, t.newest)
 	switch {
@@ -428,7 +443,7 @@ func (s *Scanner) checkTemp(p string) Item {
 		it.set("keep", "has a "+keepFile+" file")
 	case s.inUse(p):
 		it.set("keep", "a running process is using it")
-	case !s.idle(&it, s.cfg.Policy.TempIdleHours):
+	case !s.idle(&it, s.idleHours(&it, s.cfg.Policy.TempIdleHours)):
 	case t.git:
 		it.set("review", "contains a git checkout")
 	case t.socket:
@@ -439,10 +454,10 @@ func (s *Scanner) checkTemp(p string) Item {
 	return it
 }
 
-// claimed sends a worktree or ghost to review when a folder in an agent home points to
+// sharedRegistration sends a worktree or ghost to review when a folder in an agent home points to
 // its registration from another path (a moved or copied worktree): towing the
 // registration would cut that folder off from git.
-func (s *Scanner) claimed(it *Item) {
+func (s *Scanner) sharedRegistration(it *Item) {
 	if it.Verdict != "tow" || (it.Kind != "worktree" && it.Kind != "ghost") {
 		return
 	}
@@ -457,6 +472,8 @@ func (s *Scanner) recheck(it Item) Item {
 		it.set("keep", "changed since the scan")
 		return it
 	}
+	// An agent may have claimed the item since the scan.
+	s.claims, s.claimsErr = activeClaims(s.now)
 	switch it.Kind {
 	case "temp":
 		return s.checkTemp(it.Path)
@@ -465,7 +482,7 @@ func (s *Scanner) recheck(it Item) Item {
 		for _, w := range wts {
 			if w.Admin == it.Admin && w.Path == it.Path {
 				it = s.checkWorktree(it.Repo, w)
-				s.claimed(&it)
+				s.sharedRegistration(&it)
 				return it
 			}
 		}
