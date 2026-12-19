@@ -87,6 +87,17 @@ func act(kind string, e Entry) Action {
 	return Action{Time: time.Now().UTC(), Action: kind, ID: e.ID, Kind: e.Item.Kind, Path: e.Item.Path, Repo: e.Item.Repo, Bytes: e.Item.Bytes}
 }
 
+// printable drops control characters, format characters (such as bidi overrides)
+// and invalid UTF-8 from s, so server text can't move the terminal or forge a log line.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 func (n *node) call(method, path string, body, out any) error {
 	var rd io.Reader
 	if body != nil {
@@ -109,16 +120,13 @@ func (n *node) call(method, path string, body, out any) error {
 	if res.StatusCode/100 != 2 {
 		// The server's short reason (such as "token is for node x"), printable only.
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 200))
-		msg := strings.Map(func(r rune) rune {
-			if !unicode.IsPrint(r) || r == utf8.RuneError {
-				return -1
-			}
-			return r
-		}, strings.SplitN(string(b), "\n", 2)[0])
+		msg := printable(strings.SplitN(string(b), "\n", 2)[0])
+		// res.Status carries the server's reason phrase verbatim; rebuild it.
+		status := fmt.Sprintf("%d %s", res.StatusCode, http.StatusText(res.StatusCode))
 		if msg != "" {
-			return fmt.Errorf("%s %s: %s: %s", method, path, res.Status, msg)
+			return fmt.Errorf("%s %s: %s: %s", method, path, status, msg)
 		}
-		return fmt.Errorf("%s %s: %s", method, path, res.Status)
+		return fmt.Errorf("%s %s: %s", method, path, status)
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)

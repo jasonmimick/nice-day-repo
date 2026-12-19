@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -972,5 +975,55 @@ func TestSystemdUnitVerifies(t *testing.T) {
 	out, err := exec.Command(sa, "verify", "--man=no", p).CombinedOutput()
 	if err != nil || strings.Contains(string(out), "niceday.service:") {
 		t.Fatalf("systemd-analyze verify: %v\n%s\n%s", err, out, unit)
+	}
+}
+
+// TestNodeErrorIsPrintable checks that a hostile server's reason phrase and body
+// reach the node's error without control or bidi characters or a second line.
+func TestNodeErrorIsPrintable(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			bufio.NewReader(c).ReadString('\n')
+			body := "token is for \x1b[31mnode x\u202e\rFAKE\nsecond line"
+			fmt.Fprintf(c, "HTTP/1.1 403 Nope \x1b]0;pwned\x07\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+			c.Close()
+		}
+	}()
+	n := &node{name: "n1", server: "http://" + ln.Addr().String(), token: testToken, client: &http.Client{}}
+	err = n.call("GET", "/v1/policy", nil, nil)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	got := err.Error()
+	if want := "GET /v1/policy: 403 Forbidden: token is for [31mnode xFAKE"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestDaemonNeedsFolders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Chdir(home)
+	err := daemonCommand([]string{"--once", "--log=" + filepath.Join(home, "d.log")})
+	var ue *UsageError
+	if !errors.As(err, &ue) || !strings.Contains(err.Error(), "niceday daemon ~/code") {
+		t.Fatalf("daemon without folders: %v", err)
+	}
+	if exists(filepath.Join(home, "d.log")) {
+		t.Error("daemon started")
+	}
+	err = daemonCommand([]string{"install"})
+	if !errors.As(err, &ue) {
+		t.Fatalf("install without folders: %v", err)
 	}
 }

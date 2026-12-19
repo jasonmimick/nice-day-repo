@@ -125,7 +125,9 @@ Each node fetches policy, scans, optionally tows, and posts a summary.
 ## Headless mode and remote control
 
 `niceday daemon [folders...] [--agents] [--every 1h] [--server URL]` runs unattended
-on a dev machine, CI runner or agent box. It works with no server.
+on a dev machine, CI runner or agent box. It works with no server. Unlike `scan`, it
+does not default to the current folder: with no folder named and no `roots` in the
+config, it prints its usage and exits 2.
 
 ### What it may do on its own
 

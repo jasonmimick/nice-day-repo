@@ -34,7 +34,9 @@ waits for a person's approval. The safety rules are stricter too.
 
 - `niceday daemon [folder...]` scans on a schedule (`--every 1h`) and proposes
   tows. It tows only what is approved, unless started with `--auto-tow`. With
-  `--crush` it also crushes expired lot entries. `--once` runs one cycle.
+  `--crush` it also crushes expired lot entries. `--once` runs one cycle. It needs
+  folders (named, or `roots` in the config); it never falls back to the current
+  folder.
 - `niceday ctl status|proposals|approve|deny|release|pause|resume|scan` controls it
   over `~/.niceday/niceday.sock` (owner-only; peer user checked on Linux).
 - `niceday daemon install [folder...]` writes a launchd agent or systemd user

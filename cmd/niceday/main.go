@@ -70,9 +70,19 @@ func main() {
 		if errors.As(err, &held) {
 			os.Exit(heldExit)
 		}
+		var ue *UsageError
+		if errors.As(err, &ue) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
+
+// UsageError is a command line that names too little to act on. The CLI exits
+// with status 2 for it, as it does for a bad flag.
+type UsageError struct{ Msg string }
+
+func (e *UsageError) Error() string { return e.Msg }
 
 // parse allows flags before or after folder names.
 func parse(f *flag.FlagSet, args []string) (pos []string) {

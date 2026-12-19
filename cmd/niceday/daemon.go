@@ -753,8 +753,14 @@ func daemonCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	if sub == "install" && len(pos) == 0 && len(cfg.Roots) == 1 && cfg.Roots[0] == "." {
-		return fmt.Errorf("name the folders to watch, such as: niceday daemon install ~/code")
+	if len(pos) == 0 && len(cfg.Roots) == 1 && cfg.Roots[0] == "." {
+		// A daemon must not quietly watch whatever folder it was started in.
+		fmt.Fprintf(f.Output(), "usage: niceday %s\n", synopsis["daemon"])
+		ex := "niceday daemon ~/code"
+		if sub == "install" {
+			ex = "niceday daemon install ~/code"
+		}
+		return &UsageError{"name the folders to watch, such as: " + ex}
 	}
 	for i, r := range cfg.Roots {
 		if cfg.Roots[i], err = filepath.Abs(r); err != nil {
