@@ -27,8 +27,8 @@ code{font:13px ui-monospace,monospace;overflow-wrap:anywhere}
 </dl>
 <h2>Nodes</h2>
 {{if .Nodes}}<div class="scroll"><table>
-<tr><th>Node<th>Mode<th class="n">Ready to tow<th class="n">Review<th class="n">In the lot<th class="n">Last report</tr>
-{{range .Nodes}}<tr><td>{{.Node}}<td>{{.Mode}}<td class="n">{{with index .Totals "tow"}}{{.Count}} / {{size .Bytes}}{{end}}<td class="n">{{with index .Totals "review"}}{{.Count}}{{end}}<td class="n">{{with index .Totals "lot"}}{{.Count}} / {{size .Bytes}}{{end}}<td class="n">{{ago .Time}}</tr>
+<tr><th>Node<th>Mode<th class="n">Ready to tow<th class="n">Review<th class="n">In the lot<th class="n">Disk<th class="n">Last report</tr>
+{{range .Nodes}}<tr><td>{{.Node}}<td>{{.Mode}}<td class="n">{{with index .Totals "tow"}}{{.Count}} / {{size .Bytes}}{{end}}<td class="n">{{with index .Totals "review"}}{{.Count}}{{end}}<td class="n">{{with index .Totals "lot"}}{{.Count}} / {{size .Bytes}}{{end}}<td class="n">{{if .Disk}}{{.Disk}}%{{end}}<td class="n">{{ago .Time}}</tr>
 {{end}}</table></div>{{if gt .Total 100}}<p>Showing 100 of {{.Total}}. The full list is at /v1/nodes.</p>{{end}}
 {{else}}<p>No nodes have reported yet.</p>{{end}}
 {{if .Review}}<h2>Needs review</h2>

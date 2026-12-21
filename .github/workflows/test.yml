@@ -15,3 +15,19 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+  install:
+    # The installer and the released binary, on a machine without Go set up.
+    strategy:
+      matrix: { os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest] }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh install.sh
+      - run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          niceday version
+          git init -q "$RUNNER_TEMP/r" && cd "$RUNNER_TEMP/r"
+          git -c user.email=ci@example.com -c user.name=ci commit -q --allow-empty -m init
+          git worktree add -q ../wt -b agent/a
+          niceday scan "$RUNNER_TEMP"
+          niceday tow "$RUNNER_TEMP"

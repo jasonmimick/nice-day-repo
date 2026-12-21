@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -27,6 +28,18 @@ type Config struct {
 	JunkPatterns   []string `json:"junk_patterns"`
 	Regenerable    []string `json:"regenerable"`
 	Lot            string   `json:"lot"`
+	// DiskLimit is a percentage; 0 turns it off. See Lot.CrushForSpace.
+	DiskLimit int `json:"disk_limit_percent"`
+}
+
+func (c *Config) setDiskLimit(flag int) error {
+	if flag != 0 {
+		c.DiskLimit = flag
+	}
+	if c.DiskLimit < 0 || c.DiskLimit > 99 {
+		return fmt.Errorf("disk limit must be between 1 and 99 percent")
+	}
+	return nil
 }
 
 func defaultPolicy() Policy {

@@ -25,6 +25,9 @@ const usage = `Nice Day Repo: cleans up after coding agents.
   niceday lot                       list impounded items
   niceday release <id>              put an item back
   niceday crush --yes               delete items past the holding period
+  niceday crush --yes --disk-limit 75
+                                    also delete held items early, oldest first,
+                                    while the disk is more than 75% full
 
   niceday serve                     run the fleet server
   niceday node --server URL [folder...]
@@ -81,12 +84,16 @@ func run(cmd string, args []string) error {
 		return show(items, *asJSON, *all)
 	case "lot", "release", "crush":
 		yes := f.Bool("yes", false, "delete the items (crush only)")
+		limit := f.Int("disk-limit", 0, diskLimitHelp+" (crush only)")
 		pos := parse(f, args)
 		cfg, err := loadConfig(*conf)
 		if err != nil {
 			return err
 		}
-		return lotCommand(cmd, Lot{cfg.Lot}, cfg.Policy.LotDays, pos, *yes)
+		if err := cfg.setDiskLimit(*limit); err != nil {
+			return err
+		}
+		return lotCommand(cmd, Lot{cfg.Lot}, cfg, pos, *yes)
 	case "serve":
 		addr := f.String("addr", "127.0.0.1:8484", "listen address")
 		data := f.String("data", "niceday-data", "data folder")
@@ -109,8 +116,12 @@ func run(cmd string, args []string) error {
 		every := f.Duration("every", 15*time.Minute, "time between scans")
 		once := f.Bool("once", false, "run one cycle and exit")
 		allow := f.Bool("allow-tow", false, "let the server's policy turn on towing here")
+		limit := f.Int("disk-limit", 0, diskLimitHelp)
 		cfg, err := setup(conf, parse(f, args))
 		if err != nil {
+			return err
+		}
+		if err := cfg.setDiskLimit(*limit); err != nil {
 			return err
 		}
 		token, err := token()
@@ -240,7 +251,10 @@ func towAll(s *Scanner, lot Lot, items []Item) error {
 	return nil
 }
 
-func lotCommand(cmd string, lot Lot, days int, pos []string, yes bool) error {
+const diskLimitHelp = "percent full; above it, held items are deleted early, oldest first, never before 1 day"
+
+func lotCommand(cmd string, lot Lot, cfg Config, pos []string, yes bool) error {
+	days := cfg.Policy.LotDays
 	if cmd == "lot" {
 		es, err := lot.Entries()
 		if err != nil {
@@ -288,7 +302,39 @@ func lotCommand(cmd string, lot Lot, days int, pos []string, yes bool) error {
 	} else {
 		fmt.Printf("%d items are past %d days. Add --yes to delete them permanently.\n", len(es), days)
 	}
-	return nil
+	if cfg.DiskLimit == 0 {
+		return nil
+	}
+	used, err := diskUsed(lot.dir)
+	if err != nil {
+		return err
+	}
+	if used <= cfg.DiskLimit {
+		fmt.Printf("Disk is %d%% full, at or under the %d%% limit. Nothing deleted early.\n", used, cfg.DiskLimit)
+		return nil
+	}
+	if !yes {
+		early, err := lot.Early()
+		if err != nil {
+			return err
+		}
+		early = early[min(len(es), len(early)):] // the expired ones are listed above
+		for _, e := range early {
+			fmt.Printf("%s  %s  %s\n", e.ID, size(e.Item.Bytes), label(e.Item))
+		}
+		fmt.Printf("Disk is %d%% full, over the %d%% limit. With --yes, these %d items are deleted early, oldest first, until the disk is under the limit.\n",
+			used, cfg.DiskLimit, len(early))
+		return nil
+	}
+	n := 0
+	err = lot.CrushForSpace(cfg.DiskLimit, func(e Entry) {
+		fmt.Printf("%s  %s  %s\n", e.ID, size(e.Item.Bytes), label(e.Item))
+		n++
+	})
+	if after, e2 := diskUsed(lot.dir); e2 == nil {
+		fmt.Printf("%d items deleted early. Disk was %d%% full, now %d%% (limit %d%%).\n", n, used, after, cfg.DiskLimit)
+	}
+	return err
 }
 
 func label(it Item) string {
