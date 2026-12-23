@@ -9,12 +9,20 @@ Read [docs/DESIGN.md](docs/DESIGN.md) before changing a verdict rule.
 [docs/DESIGN-integrations.md](docs/DESIGN-integrations.md) is the draft plan for MCP and
 product integrations; none of it is built.
 
+## Scope
+
+The product is for machines that run agents unattended: build servers and CI runners.
+The free tool on `main` is what we ship. The `market-positioning` and `cloud` branches
+(MCP server, approvals daemon, terminal integrations, hosted console) are parked. Don't
+merge from them or build on them unless Jason asks.
+
 ## Layout (`cmd/niceday/`)
 
 - `policy.go`: config, defaults, safety minimums
 - `git.go`: git calls
 - `scan.go`: classification (tow, review, keep)
 - `lot.go`: tow, release, crush
+- `disk.go`: disk limit (early crush when the disk is nearly full)
 - `node.go`, `server.go`, `dashboard.html`: fleet
 - `niceday_test.go`: tests against real git repos
 

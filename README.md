@@ -69,6 +69,20 @@ niceday crush --yes          # permanently delete items held past 7 days
 
 Disk space is freed when items are crushed, not when they are towed.
 
+## Keep an agent machine from filling up
+
+On a build server or CI runner, run it from cron. Towing happens every hour. Items are
+held for 7 days, unless the disk passes the limit:
+
+```sh
+0 * * * *  niceday tow --yes /srv/agents && niceday crush --yes --disk-limit 75
+```
+
+While the disk is more than 75% full, `crush` also deletes held items early, oldest
+first, and stops as soon as the disk is back under the limit. It never deletes an item
+held for less than 1 day, so a release is always possible for at least that long.
+Without `--yes` it shows what it would delete.
+
 ## What it won't tow
 
 - Anything with uncommitted changes
@@ -91,7 +105,7 @@ node has found. Each node makes its own decisions.
 export NICEDAY_TOKEN=$(openssl rand -hex 24)   # same value on the server and nodes
 
 niceday serve --addr 127.0.0.1:8484
-niceday node --server http://127.0.0.1:8484 --allow-tow ~/code
+niceday node --server http://127.0.0.1:8484 --allow-tow --disk-limit 75 ~/code
 ```
 
 Open the server URL and sign in with any username and the token as the password.
@@ -106,6 +120,8 @@ curl -X PUT http://127.0.0.1:8484/v1/policy -H "Authorization: Bearer $NICEDAY_T
 - A node tows only if the policy says so **and** it was started with `--allow-tow`.
 - The server can't choose which folders or patterns a node looks at.
 - In tow mode, nodes also crush items held past the holding period.
+- `--disk-limit` is set on each node. The server can't change it. The dashboard shows
+  how full each node's disk is.
 - Every tow and crush is written to `audit.jsonl` on the server.
 
 The test suite has 1,000 simulated nodes reporting at once. The server is a single

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -350,5 +351,68 @@ func TestThousandNodes(t *testing.T) {
 	again.handler().ServeHTTP(w, r)
 	if b := w.Body.String(); w.Code != 200 || !strings.Contains(b, "</html>") || strings.Contains(b, "/w/<b>") {
 		t.Fatalf("dashboard: %d", w.Code)
+	}
+}
+
+func TestDiskLimit(t *testing.T) {
+	lot := Lot{t.TempDir()}
+	add := func(id string, held time.Duration) {
+		t.Helper()
+		e := Entry{ID: id, Item: Item{Kind: "temp", Path: "/x/" + id}, Towed: time.Now().Add(-held)}
+		b, _ := json.Marshal(e)
+		write(t, filepath.Join(lot.dir, id, "entry.json"), string(b))
+	}
+	add("old", 72*time.Hour)
+	add("older", 96*time.Hour)
+	add("mid", 30*time.Hour)
+	add("new", 2*time.Hour)
+	real := diskUsed
+	defer func() { diskUsed = real }()
+	// Each deletion frees 10 points: 95, 85, 75.
+	diskUsed = func(string) (int, error) {
+		es, _ := lot.Entries()
+		return 55 + 10*len(es), nil
+	}
+	var got []string
+	if err := lot.CrushForSpace(80, func(e Entry) { got = append(got, e.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "older,old" {
+		t.Fatalf("deleted %v, want the two oldest", got)
+	}
+	// Far over the limit, an item held under a day still stays.
+	got = nil
+	lot.CrushForSpace(1, func(e Entry) { got = append(got, e.ID) })
+	if strings.Join(got, ",") != "mid" || !exists(filepath.Join(lot.dir, "new")) {
+		t.Fatalf("deleted %v; the 2-hour-old item must stay", got)
+	}
+	if n, err := real(lot.dir); err != nil || n < 1 || n > 100 {
+		t.Fatalf("real disk reading: %d, %v", n, err)
+	}
+	var c Config
+	if c.setDiskLimit(100) == nil || c.setDiskLimit(-1) == nil || c.setDiskLimit(75) != nil || c.DiskLimit != 75 {
+		t.Fatal("disk limit validation")
+	}
+}
+
+func TestCrushCommandDiskLimit(t *testing.T) {
+	lot := Lot{t.TempDir()}
+	for id, held := range map[string]time.Duration{"a": 48 * time.Hour, "b": 2 * time.Hour} {
+		e := Entry{ID: id, Item: Item{Kind: "temp", Path: "/x/" + id}, Towed: time.Now().Add(-held)}
+		b, _ := json.Marshal(e)
+		write(t, filepath.Join(lot.dir, id, "entry.json"), string(b))
+	}
+	real := diskUsed
+	defer func() { diskUsed = real }()
+	diskUsed = func(string) (int, error) { return 90, nil }
+	cfg := Config{Policy: defaultPolicy(), DiskLimit: 80}
+	if err := lotCommand("crush", lot, cfg, nil, false); err != nil || !exists(filepath.Join(lot.dir, "a")) {
+		t.Fatal("without --yes nothing may be deleted", err)
+	}
+	if err := lotCommand("crush", lot, cfg, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(lot.dir, "a")) || !exists(filepath.Join(lot.dir, "b")) {
+		t.Fatal("want the 2-day-old item deleted and the 2-hour-old item kept")
 	}
 }

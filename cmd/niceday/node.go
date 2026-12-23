@@ -8,6 +8,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -34,7 +35,8 @@ type Report struct {
 	Mode    string           `json:"mode"`
 	Time    time.Time        `json:"time"`
 	Totals  map[string]Tally `json:"totals"` // by verdict, plus "lot"
-	Items   []Item           `json:"items"`  // tow and review only, at most maxItems
+	Disk    int              `json:"disk_percent,omitempty"`
+	Items   []Item           `json:"items"` // tow and review only, at most maxItems
 	Actions []Action         `json:"actions,omitempty"`
 }
 
@@ -122,6 +124,12 @@ func (n *node) cycle() error {
 			}
 			n.pending = append(n.pending, act("crush", e))
 		}
+		if cfg.DiskLimit > 0 {
+			err := lot.CrushForSpace(cfg.DiskLimit, func(e Entry) { n.pending = append(n.pending, act("crush", e)) })
+			if err != nil {
+				log.Printf("disk limit: %v", err)
+			}
+		}
 		unlock()
 	}
 
@@ -133,6 +141,9 @@ func (n *node) cycle() error {
 		inLot.Bytes += e.Item.Bytes
 	}
 	r.Totals["lot"] = inLot
+	if os.MkdirAll(cfg.Lot, 0o700) == nil {
+		r.Disk, _ = diskUsed(cfg.Lot)
+	}
 	for _, it := range items {
 		if it.Verdict != "keep" && len(r.Items) < maxItems {
 			r.Items = append(r.Items, it)

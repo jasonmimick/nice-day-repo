@@ -32,6 +32,19 @@ recovering when that judgement is wrong.
 
 Disk space is freed at crush, not at tow.
 
+### Disk limit
+
+A machine that runs agents unattended can fill its disk in less than the holding
+period. With a disk limit (`--disk-limit 75`, or `disk_limit_percent` in the config),
+crush also deletes held items before the holding period ends: oldest first, one at a
+time, measuring the disk before each, and stopping once it is at or under the limit.
+An item held for less than 1 day is never deleted this way. The limit is measured on
+the filesystem that holds the lot, because that is where a crush frees space.
+
+The tradeoff is a shorter undo window on a full disk: at worst 1 day instead of 7. The
+limit is local to each machine. The fleet server cannot set it, for the same reason it
+cannot set paths.
+
 ## Verdicts
 
 - **tow**: idle, and nothing would be lost that is not in git or easily regenerated
