@@ -1,6 +1,6 @@
-<p align="center"><img src="docs/logo.svg" alt="" width="96"></p>
+<p align="center"><img src="docs/they-took-my-car.png" alt="A Nice Day Repo sign with the subtitle: They took my car!?" width="388"></p>
 <h1 align="center">Nice Day Repo</h1>
-<p align="center"><em>"They took my worktree!?"</em><br>Yes. You weren't using it. Have a nice day.</p>
+<p align="center"><em>"They took my worktree!?"</em><br>Yes. You weren't using it. Have a nice day.<br><sub>Where the name comes from: a frame from the Netflix film <em>Ray Gunn</em>.</sub></p>
 
 Coding agents leave things behind: git worktrees, merged branches, temp folders,
 scratch files. Nice Day Repo repossesses them.
